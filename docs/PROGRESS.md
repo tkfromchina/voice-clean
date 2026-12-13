@@ -46,5 +46,21 @@
       - After：`RMS = -44.47 dBFS | Peak = -19.62 dBFS`（PASS <= -1.5 dBFS）
       - Avg Frame Time：`3988.99 us`（10ms 帧），`RTF = 0.39890`（PASS < 0.5）
   - [ ] 待 Mac 实测真实人声与双人说话隔离效果后打 `v0.2.0` 标签触发 Windows CI 正式发布
-- [ ] **M3: V3 实时自然女声（待启动）**
-  - MeanVC 零样本 / RVC CUDA 变声实现
+- [x] **M3: V3 实时自然女声变声（RVC v2 ONNX 流式管线 + GPU DirectML 加速）**
+  - [x] `crates/audio-core/src/ai/vc_rvc.rs`：纯 Rust 流式 RVC v2 ONNX 管线（`16kHz ContentVec 768 + RMVPE 音高提取 + RVC Generator 合成 + RMS 包络融合 + SOLA 无缝帧拼接`），加载任意 `.onnx` 时动态校验 `inputs/outputs` 张量名与维度，不兼容时返回明确中文诊断，绝不硬编码猜测张量名
+  - [x] `crates/audio-core/src/ai/vc_zeroshot.rs`：保留 `VoiceConverter` trait 零样本占位接口（参考 `babiniku.rs` MeanVC 架构），便于后续热插拔
+  - [x] 音频管线硬性顺序与防电音门控：`48kHz V1 DSP → [可选：16kHz Silero VAD + GTCRN + VoxLock 滤室友] → [Silero VAD 门控跳过静音 + RVC 流式推理 + SOLA 拼接] → 48kHz 输出 + drift.rs`；单帧超时或未就绪时无锁平滑降级直通，零堆分配、零阻塞
+  - [x] GPU 加速与零 CI 踩坑方案：Windows 通过 `ort/directml` 优先调用 DirectML EP（免装 CUDA Toolkit，RTX 3060 开箱加速），失败自动回退 CPU；macOS / Linux 默认 CPU EP，无 `nvcc` 编译期依赖
+  - [x] `models/manifest.json`（v3）：补充 `contentvec_768.onnx` 与 `rmvpe.onnx` 官方 HuggingFace 直链、精确字节数与 SHA256 校验和，支持按 V2 / V3 分组独立一键下载与进度反馈
+  - [x] 音色目录管理（`models/voices/`）：自动扫描 `.onnx` 与同名 `.json` 预设元数据，新增 Tauri 命令 `download_v3_models`、`list_voice_models`、`pick_and_import_voice_model`、`open_voices_dir`、`set_vc_params`
+  - [x] 独立离线转换脚本：`tools/export_rvc_to_onnx.py`（仅开发者本机使用，不参与 Rust 编译与安装包打包）
+  - [x] Apple HIG 前端解锁「自然女声」模式：RVC 基础引擎下载卡片、音色下拉框 +「导入 .onnx」/「打开目录」、音调偏移（`-12..+16` 默认 `+12`）、RMS Mix（`0.0..1.0` 默认 `0.25`）、延迟/音质三档（`~100ms / ~160ms / ~240ms`）、联动「同时开启滤室友声纹隔离」开关与实时后端/单帧耗时微标
+  - [x] `.github/workflows/release.yml`：Windows NSIS 构建前校验并打包 DirectML 版 `onnxruntime.dll`（V2/V3 共用不重复）与 `models/manifest.json`，完整保留 VPS 自动更新链路
+  - [x] `offline_test` 扩展支持 `--mode vc --voice <voice.onnx> --pitch 12` 与 `--mode all`（DSP + VoxLock + VC 全链路）
+  - [x] 门禁验收全部绿灯：
+    - `npm run build`（`tsc && vite build`）：PASS
+    - `node scripts/sync-version.mjs --check`：PASS（`0.1.0` 三处一致）
+    - `python3 -m py_compile tools/export_rvc_to_onnx.py`：PASS
+    - `cargo test -p audio-core`：PASS（17/17 单元测试通过，含 SOLA 连续性/无 NaN/静音淡出、动态张量契约校验、RMS Mix、F0 升调、缺失模型平滑降级，0 警告）
+    - `cargo check --bins`：PASS（`audio-core` + `src-tauri` 0 错误 0 警告）
+  - [ ] 待 Mac / Windows 实测真实女声 `.onnx` 音色与 DirectML GPU 延迟后打 `v0.3.0` 标签发布

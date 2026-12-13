@@ -21,6 +21,8 @@ src-tauri/resources/*.so
 Thumbs.db
 .vscode/
 .idea/
+__pycache__/
+*.pyc
 
 # Secrets & keys (never commit)
 *.key
