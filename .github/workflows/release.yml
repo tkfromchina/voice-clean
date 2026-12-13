@@ -67,6 +67,9 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
       - name: Sync Tag Version & Assert 3-Way Match
         shell: pwsh
         env:

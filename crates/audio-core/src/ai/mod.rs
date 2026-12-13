@@ -53,17 +53,16 @@ pub fn ensure_ort_initialized() -> Result<(), String> {
 
                 for path in &candidates {
                     if path.is_file() {
-                        if let Ok(builder) = ort::init_from(path) {
-                            builder.commit();
+                        let s = path.to_string_lossy().into_owned();
+                        if ort::init_from(s).commit().is_ok() {
                             return Ok(());
                         }
                     }
                 }
                 // Fallback to system/PATH resolution
                 ort::init_from("onnxruntime.dll")
-                    .map(|b| {
-                        b.commit();
-                    })
+                    .commit()
+                    .map(|_| ())
                     .map_err(|e| {
                         format!(
                             "无法加载 onnxruntime.dll（请确认安装包完整且未删除程序目录下的 onnxruntime.dll）: {e}"
