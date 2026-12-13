@@ -96,3 +96,22 @@ export const ArrowDownCircleIcon: React.FC<IconProps> = ({ size = 15, className 
     <path d="M8.5 12.5L12 16l3.5-3.5" />
   </svg>
 );
+
+export const PlayIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size)} className={className}>
+    <polygon points="7,5 19,12 7,19" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const StopIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size)} className={className}>
+    <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const RecordDotIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size)} className={className}>
+    <circle cx="12" cy="12" r="8" />
+    <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+  </svg>
+);

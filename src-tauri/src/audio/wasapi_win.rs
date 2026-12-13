@@ -1,8 +1,10 @@
 #![cfg(target_os = "windows")]
 
 use super::{AtomicTelemetry, AudioDeviceInfo, AudioDevicesSnapshot, RoutingConfig, SharedControls};
+use audio_core::ai::RealtimeVoiceIsolator;
 use audio_core::drift::create_drift_channel;
 use audio_core::AudioPipeline;
+use rtrb::Producer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -48,7 +50,7 @@ impl WasapiBackend {
         }
     }
 
-    pub fn start(&mut self, routing: &RoutingConfig) -> Result<String, String> {
+    pub fn start(&mut self, routing: &RoutingConfig, rec_tx: Producer<f32>) -> Result<String, String> {
         self.stop();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let flag_clone = stop_flag.clone();
@@ -59,7 +61,7 @@ impl WasapiBackend {
         let handle = thread::Builder::new()
             .name("voiceclean-wasapi".into())
             .spawn(move || {
-                run_wasapi_supervisor(flag_clone, controls, telemetry, routing_clone);
+                run_wasapi_supervisor(flag_clone, controls, telemetry, routing_clone, rec_tx);
             })
             .map_err(|e| format!("无法启动 WASAPI 音频线程: {e}"))?;
 
@@ -81,13 +83,14 @@ fn run_wasapi_supervisor(
     controls: Arc<SharedControls>,
     telemetry: Arc<AtomicTelemetry>,
     routing: RoutingConfig,
+    mut rec_tx: Producer<f32>,
 ) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
 
     while !stop_flag.load(Ordering::Relaxed) {
-        if let Err(err) = run_wasapi_session(&stop_flag, &controls, &telemetry, &routing) {
+        if let Err(err) = run_wasapi_session(&stop_flag, &controls, &telemetry, &routing, &mut rec_tx) {
             eprintln!("[VoiceClean WASAPI] session interrupted ({err}), reconnecting in 1s...");
             for _ in 0..10 {
                 if stop_flag.load(Ordering::Relaxed) {
@@ -108,6 +111,7 @@ fn run_wasapi_session(
     controls: &SharedControls,
     telemetry: &AtomicTelemetry,
     routing: &RoutingConfig,
+    rec_tx: &mut Producer<f32>,
 ) -> Result<(), String> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -183,7 +187,18 @@ fn run_wasapi_session(
             .map_err(|e| format!("Render Start failed: {e}"))?;
 
         let initial_dsp = controls.dsp.lock().unwrap().clone();
+        controls
+            .capture_sample_rate
+            .store(sample_rate as u32, Ordering::Relaxed);
         let mut pipeline = AudioPipeline::new(sample_rate, initial_dsp);
+        pipeline.set_mode(*controls.mode.lock().unwrap());
+        let isolator = RealtimeVoiceIsolator::spawn(
+            sample_rate as u32,
+            &controls.models_dir,
+            &controls.profile_path,
+            controls.v2_shared.clone(),
+        );
+        pipeline.set_isolation_engine(Box::new(isolator));
         let mut last_dsp_ver = controls.dsp_version.load(Ordering::Relaxed);
         let (mut drift_tx, mut drift_rx) = create_drift_channel(8192, (sample_rate * 0.02) as usize);
         let mut mono_in = vec![0.0f32; 4096];
@@ -247,6 +262,12 @@ fn run_wasapi_session(
                 pipeline.set_enabled(controls.enabled.load(Ordering::Relaxed));
                 if controls.muted.load(Ordering::Relaxed) {
                     mono_in[..frames].fill(0.0);
+                }
+
+                if controls.recording_active.load(Ordering::Relaxed) {
+                    if let Ok(chunk) = rec_tx.write_chunk_uninit(frames) {
+                        chunk.fill_from_iter(mono_in[..frames].iter().copied());
+                    }
                 }
 
                 let meter = pipeline.process_block(&mut mono_in[..frames]);

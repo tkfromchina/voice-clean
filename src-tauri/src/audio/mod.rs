@@ -1,8 +1,15 @@
-use audio_core::ai::ProcessingMode;
+use audio_core::ai::{
+    check_models_status, extract_best_3s_profile, inspect_voice_profile, save_voice_profile_wav,
+    ModelsStatusSnapshot, ProcessingMode, V2SharedState, VoiceProfileInfo,
+    RECORDING_DURATION_SECS, VOICE_PROFILE_FILENAME,
+};
 use audio_core::dsp::DspConfig;
+use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "windows"))]
 mod cpal_mac;
@@ -53,6 +60,11 @@ pub struct EngineSnapshot {
     pub mode: ProcessingMode,
     pub dsp: DspConfig,
     pub routing: RoutingConfig,
+    pub gtcrn_enabled: bool,
+    pub models_ready: bool,
+    pub profile_ready: bool,
+    pub ai_ready: bool,
+    pub vad_active: bool,
     pub backend_name: String,
     pub status_message: String,
 }
@@ -66,6 +78,32 @@ pub struct TelemetrySnapshot {
     pub output_peak_db: f32,
     pub latency_ms: f32,
     pub cpu_percent: f32,
+    pub vad_active: bool,
+    pub vad_speech_prob: f32,
+    pub ai_frame_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatusSnapshot {
+    /// "idle" | "recording" | "processing" | "done" | "error"
+    pub state: String,
+    pub elapsed_secs: f32,
+    pub total_secs: f32,
+    pub waveform_bars: Vec<f32>,
+    pub message: String,
+}
+
+impl Default for RecordingStatusSnapshot {
+    fn default() -> Self {
+        Self {
+            state: "idle".into(),
+            elapsed_secs: 0.0,
+            total_secs: RECORDING_DURATION_SECS as f32,
+            waveform_bars: vec![0.08; 24],
+            message: String::new(),
+        }
+    }
 }
 
 /// Lock-free atomic telemetry updated directly by real-time audio callbacks.
@@ -105,7 +143,7 @@ impl AtomicTelemetry {
         self.cpu_percent_bits.store(cpu_percent.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn load(&self) -> TelemetrySnapshot {
+    pub fn load(&self, v2: &V2SharedState) -> TelemetrySnapshot {
         TelemetrySnapshot {
             input_rms_db: f32::from_bits(self.input_rms_bits.load(Ordering::Relaxed)),
             input_peak_db: f32::from_bits(self.input_peak_bits.load(Ordering::Relaxed)),
@@ -113,6 +151,9 @@ impl AtomicTelemetry {
             output_peak_db: f32::from_bits(self.output_peak_bits.load(Ordering::Relaxed)),
             latency_ms: f32::from_bits(self.latency_ms_bits.load(Ordering::Relaxed)),
             cpu_percent: f32::from_bits(self.cpu_percent_bits.load(Ordering::Relaxed)),
+            vad_active: v2.is_vad_active(),
+            vad_speech_prob: v2.vad_probability(),
+            ai_frame_ms: v2.ai_frame_ms(),
         }
     }
 }
@@ -124,10 +165,15 @@ pub struct SharedControls {
     pub mode: Mutex<ProcessingMode>,
     pub dsp: Mutex<DspConfig>,
     pub dsp_version: AtomicU32,
+    pub capture_sample_rate: AtomicU32,
+    pub recording_active: AtomicBool,
+    pub v2_shared: Arc<V2SharedState>,
+    pub models_dir: PathBuf,
+    pub profile_path: PathBuf,
 }
 
-impl Default for SharedControls {
-    fn default() -> Self {
+impl SharedControls {
+    pub fn new(models_dir: PathBuf, profile_path: PathBuf) -> Self {
         Self {
             enabled: AtomicBool::new(true),
             muted: AtomicBool::new(false),
@@ -135,6 +181,11 @@ impl Default for SharedControls {
             mode: Mutex::new(ProcessingMode::OriginalDsp),
             dsp: Mutex::new(DspConfig::default()),
             dsp_version: AtomicU32::new(1),
+            capture_sample_rate: AtomicU32::new(48_000),
+            recording_active: AtomicBool::new(false),
+            v2_shared: Arc::new(V2SharedState::default()),
+            models_dir,
+            profile_path,
         }
     }
 }
@@ -144,6 +195,9 @@ pub struct AudioEngineManager {
     telemetry: Arc<AtomicTelemetry>,
     routing: Mutex<RoutingConfig>,
     status_message: Mutex<String>,
+    rec_consumer: Arc<Mutex<Option<Consumer<f32>>>>,
+    rec_status: Arc<Mutex<RecordingStatusSnapshot>>,
+    rec_cancel: Arc<AtomicBool>,
     #[cfg(not(target_os = "windows"))]
     backend: Mutex<cpal_mac::CpalBackend>,
     #[cfg(target_os = "windows")]
@@ -151,8 +205,12 @@ pub struct AudioEngineManager {
 }
 
 impl AudioEngineManager {
-    pub fn new() -> Self {
-        let controls = Arc::new(SharedControls::default());
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        let models_dir = app_data_dir.join("models");
+        let profile_path = app_data_dir.join(VOICE_PROFILE_FILENAME);
+        let _ = std::fs::create_dir_all(&models_dir);
+
+        let controls = Arc::new(SharedControls::new(models_dir, profile_path));
         let telemetry = Arc::new(AtomicTelemetry::default());
         let devices = Self::list_devices_internal();
 
@@ -184,12 +242,14 @@ impl AudioEngineManager {
             monitor_enabled: false,
         };
 
+        let (rec_tx, rec_rx) = create_recording_tap();
+
         #[cfg(not(target_os = "windows"))]
         let mut backend = cpal_mac::CpalBackend::new(controls.clone(), telemetry.clone());
         #[cfg(target_os = "windows")]
         let mut backend = wasapi_win::WasapiBackend::new(controls.clone(), telemetry.clone());
 
-        let status = match backend.start(&routing) {
+        let status = match backend.start(&routing, rec_tx) {
             Ok(msg) => msg,
             Err(err) => format!("待机（{err}）"),
         };
@@ -199,8 +259,42 @@ impl AudioEngineManager {
             telemetry,
             routing: Mutex::new(routing),
             status_message: Mutex::new(status),
+            rec_consumer: Arc::new(Mutex::new(Some(rec_rx))),
+            rec_status: Arc::new(Mutex::new(RecordingStatusSnapshot::default())),
+            rec_cancel: Arc::new(AtomicBool::new(false)),
             backend: Mutex::new(backend),
         }
+    }
+
+    pub fn models_dir(&self) -> PathBuf {
+        self.controls.models_dir.clone()
+    }
+
+    pub fn profile_path(&self) -> PathBuf {
+        self.controls.profile_path.clone()
+    }
+
+    pub fn models_status(&self) -> ModelsStatusSnapshot {
+        check_models_status(&self.controls.models_dir)
+    }
+
+    pub fn profile_info(&self) -> VoiceProfileInfo {
+        inspect_voice_profile(&self.controls.profile_path)
+    }
+
+    /// Restart the audio backend so `RealtimeVoiceIsolator` picks up newly downloaded models or profile.
+    pub fn reload_ai_engine(&self) -> EngineSnapshot {
+        let routing = self.routing.lock().unwrap().clone();
+        let (rec_tx, rec_rx) = create_recording_tap();
+        *self.rec_consumer.lock().unwrap() = Some(rec_rx);
+
+        let mut backend = self.backend.lock().unwrap();
+        let status = match backend.start(&routing, rec_tx) {
+            Ok(msg) => msg,
+            Err(err) => format!("重载引擎失败：{err}"),
+        };
+        *self.status_message.lock().unwrap() = status;
+        self.snapshot()
     }
 
     fn list_devices_internal() -> AudioDevicesSnapshot {
@@ -219,12 +313,19 @@ impl AudioEngineManager {
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
+        let models_ready = check_models_status(&self.controls.models_dir).all_ready;
+        let profile_ready = self.controls.profile_path.is_file();
         EngineSnapshot {
             enabled: self.controls.enabled.load(Ordering::Relaxed),
             muted: self.controls.muted.load(Ordering::Relaxed),
             mode: *self.controls.mode.lock().unwrap(),
             dsp: self.controls.dsp.lock().unwrap().clone(),
             routing: self.routing.lock().unwrap().clone(),
+            gtcrn_enabled: self.controls.v2_shared.is_gtcrn_enabled(),
+            models_ready,
+            profile_ready,
+            ai_ready: self.controls.v2_shared.is_ready(),
+            vad_active: self.controls.v2_shared.is_vad_active(),
             backend_name: if cfg!(target_os = "windows") {
                 "WASAPI (Windows 11)".to_string()
             } else {
@@ -235,7 +336,7 @@ impl AudioEngineManager {
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {
-        self.telemetry.load()
+        self.telemetry.load(&self.controls.v2_shared)
     }
 
     pub fn set_enabled(&self, enabled: bool) -> EngineSnapshot {
@@ -260,6 +361,11 @@ impl AudioEngineManager {
         self.snapshot()
     }
 
+    pub fn set_gtcrn_enabled(&self, enabled: bool) -> EngineSnapshot {
+        self.controls.v2_shared.set_gtcrn_enabled(enabled);
+        self.snapshot()
+    }
+
     pub fn set_dsp_config(&self, config: DspConfig) -> EngineSnapshot {
         *self.controls.dsp.lock().unwrap() = config;
         self.controls.dsp_version.fetch_add(1, Ordering::Relaxed);
@@ -281,8 +387,10 @@ impl AudioEngineManager {
         *self.routing.lock().unwrap() = next.clone();
 
         if needs_restart {
+            let (rec_tx, rec_rx) = create_recording_tap();
+            *self.rec_consumer.lock().unwrap() = Some(rec_rx);
             let mut backend = self.backend.lock().unwrap();
-            let status = match backend.start(&next) {
+            let status = match backend.start(&next, rec_tx) {
                 Ok(msg) => msg,
                 Err(err) => format!("路由切换失败：{err}"),
             };
@@ -290,4 +398,164 @@ impl AudioEngineManager {
         }
         self.snapshot()
     }
+
+    pub fn recording_status(&self) -> RecordingStatusSnapshot {
+        self.rec_status.lock().unwrap().clone()
+    }
+
+    pub fn cancel_profile_recording(&self) -> RecordingStatusSnapshot {
+        self.rec_cancel.store(true, Ordering::SeqCst);
+        self.controls.recording_active.store(false, Ordering::SeqCst);
+        let mut st = self.rec_status.lock().unwrap();
+        st.state = "idle".into();
+        st.elapsed_secs = 0.0;
+        st.message = "已取消声纹录制".into();
+        st.clone()
+    }
+
+    /// Start a 6-second live microphone capture via the lock-free SPSC tap, then automatically
+    /// extract the cleanest 3-second 16kHz segment and save to `voice_profile.wav`.
+    pub fn start_profile_recording(
+        &self,
+        on_profile_saved: impl FnOnce() + Send + 'static,
+    ) -> Result<RecordingStatusSnapshot, String> {
+        if self.controls.recording_active.load(Ordering::SeqCst) {
+            return Err("正在录制声纹中，请稍候。".into());
+        }
+
+        let sample_rate = self
+            .controls
+            .capture_sample_rate
+            .load(Ordering::Relaxed)
+            .max(16_000);
+        let target_samples = (sample_rate as usize) * RECORDING_DURATION_SECS;
+
+        // Drain stale audio from SPSC tap before starting
+        if let Some(ref mut rx) = *self.rec_consumer.lock().unwrap() {
+            let avail = rx.slots();
+            if avail > 0 {
+                if let Ok(chunk) = rx.read_chunk(avail) {
+                    chunk.commit_all();
+                }
+            }
+        }
+
+        self.rec_cancel.store(false, Ordering::SeqCst);
+        self.controls.recording_active.store(true, Ordering::SeqCst);
+
+        let initial = RecordingStatusSnapshot {
+            state: "recording".into(),
+            elapsed_secs: 0.0,
+            total_secs: RECORDING_DURATION_SECS as f32,
+            waveform_bars: vec![0.08; 24],
+            message: "请用自然音量连续朗读 6 秒...".into(),
+        };
+        *self.rec_status.lock().unwrap() = initial.clone();
+
+        let controls = self.controls.clone();
+        let consumer_arc = self.rec_consumer.clone();
+        let status_arc = self.rec_status.clone();
+        let cancel_flag = self.rec_cancel.clone();
+        let profile_path = self.controls.profile_path.clone();
+
+        std::thread::Builder::new()
+            .name("voiceclean-profile-rec".into())
+            .spawn(move || {
+                let mut collected = Vec::<f32>::with_capacity(target_samples + sample_rate as usize);
+                let mut bars = vec![0.08f32; 24];
+                let start = Instant::now();
+                let max_wall = Duration::from_secs((RECORDING_DURATION_SECS + 3) as u64);
+
+                while !cancel_flag.load(Ordering::Relaxed)
+                    && collected.len() < target_samples
+                    && start.elapsed() < max_wall
+                {
+                    let mut recent_sq = 0.0f64;
+                    let mut recent_n = 0usize;
+                    if let Ok(mut guard) = consumer_arc.lock() {
+                        if let Some(ref mut rx) = *guard {
+                            let avail = rx.slots();
+                            if avail > 0 {
+                                if let Ok(chunk) = rx.read_chunk(avail) {
+                                    let (s1, s2) = chunk.as_slices();
+                                    for &v in s1.iter().chain(s2.iter()) {
+                                        collected.push(v);
+                                        recent_sq += (v as f64) * (v as f64);
+                                        recent_n += 1;
+                                    }
+                                    chunk.commit_all();
+                                }
+                            }
+                        }
+                    }
+
+                    let rms = if recent_n > 0 {
+                        (recent_sq / recent_n as f64).sqrt() as f32
+                    } else {
+                        0.0
+                    };
+                    let bar_val = (rms * 5.5).clamp(0.08, 1.0);
+                    bars.remove(0);
+                    bars.push(bar_val);
+
+                    let elapsed = (collected.len() as f32 / sample_rate as f32)
+                        .max(start.elapsed().as_secs_f32())
+                        .min(RECORDING_DURATION_SECS as f32);
+
+                    if let Ok(mut st) = status_arc.lock() {
+                        st.state = "recording".into();
+                        st.elapsed_secs = elapsed;
+                        st.waveform_bars = bars.clone();
+                        st.message = format!(
+                            "正在录制声纹，还剩 {:.1} 秒...",
+                            (RECORDING_DURATION_SECS as f32 - elapsed).max(0.0)
+                        );
+                    }
+
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+
+                controls.recording_active.store(false, Ordering::SeqCst);
+
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+
+                if let Ok(mut st) = status_arc.lock() {
+                    st.state = "processing".into();
+                    st.elapsed_secs = RECORDING_DURATION_SECS as f32;
+                    st.message = "正在截取最清晰 3 秒声纹特征...".into();
+                }
+
+                let result = extract_best_3s_profile(&collected, sample_rate)
+                    .and_then(|best_3s| save_voice_profile_wav(&profile_path, &best_3s));
+
+                match result {
+                    Ok(()) => {
+                        on_profile_saved();
+                        if let Ok(mut st) = status_arc.lock() {
+                            st.state = "done".into();
+                            st.elapsed_secs = RECORDING_DURATION_SECS as f32;
+                            st.message = "个人声纹建档完成（已保存最清晰 3 秒样本）".into();
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut st) = status_arc.lock() {
+                            st.state = "error".into();
+                            st.message = err;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| {
+                self.controls.recording_active.store(false, Ordering::SeqCst);
+                format!("无法启动声纹录制线程: {e}")
+            })?;
+
+        Ok(initial)
+    }
+}
+
+pub fn create_recording_tap() -> (Producer<f32>, Consumer<f32>) {
+    RingBuffer::<f32>::new(48_000 * 2)
 }

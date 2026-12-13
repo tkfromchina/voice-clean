@@ -1,9 +1,11 @@
 use super::{AtomicTelemetry, AudioDeviceInfo, AudioDevicesSnapshot, RoutingConfig, SharedControls};
+use audio_core::ai::RealtimeVoiceIsolator;
 use audio_core::drift::create_drift_channel;
 use audio_core::dsp::DspConfig;
 use audio_core::AudioPipeline;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
+use rtrb::Producer;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,7 +30,7 @@ impl CpalBackend {
         }
     }
 
-    pub fn start(&mut self, routing: &RoutingConfig) -> Result<String, String> {
+    pub fn start(&mut self, routing: &RoutingConfig, mut rec_tx: Producer<f32>) -> Result<String, String> {
         self._input_stream = None;
         self._monitor_stream = None;
 
@@ -41,6 +43,9 @@ impl CpalBackend {
             .default_input_config()
             .map_err(|e| format!("无法读取输入设备格式: {e}"))?;
         let sample_rate = supported_in.sample_rate().0 as f32;
+        self.controls
+            .capture_sample_rate
+            .store(sample_rate as u32, Ordering::Relaxed);
         let in_channels = supported_in.channels() as usize;
         let in_config: StreamConfig = supported_in.config();
 
@@ -50,6 +55,15 @@ impl CpalBackend {
         let telemetry_in = self.telemetry.clone();
         let initial_dsp: DspConfig = controls_in.dsp.lock().unwrap().clone();
         let mut pipeline = AudioPipeline::new(sample_rate, initial_dsp);
+        pipeline.set_mode(*controls_in.mode.lock().unwrap());
+        let isolator = RealtimeVoiceIsolator::spawn(
+            sample_rate as u32,
+            &controls_in.models_dir,
+            &controls_in.profile_path,
+            controls_in.v2_shared.clone(),
+        );
+        pipeline.set_isolation_engine(Box::new(isolator));
+
         let mut last_dsp_ver = controls_in.dsp_version.load(Ordering::Relaxed);
         let mut mono_buf = vec![0.0f32; 4096];
 
@@ -72,6 +86,7 @@ impl CpalBackend {
                             &mut last_dsp_ver,
                             &mut mono_buf,
                             &mut drift_tx,
+                            &mut rec_tx,
                         );
                     },
                     err_fn,
@@ -98,6 +113,7 @@ impl CpalBackend {
                             &mut pipeline,
                             &mut last_dsp_ver,
                             &mut drift_tx,
+                            &mut rec_tx,
                         );
                     },
                     err_fn,
@@ -158,6 +174,7 @@ fn process_capture_callback(
     last_dsp_ver: &mut u32,
     mono_buf: &mut [f32],
     drift_tx: &mut audio_core::drift::DriftProducer,
+    rec_tx: &mut Producer<f32>,
 ) {
     let ch = in_channels.max(1);
     let frames = (data.len() / ch).min(mono_buf.len());
@@ -176,9 +193,11 @@ fn process_capture_callback(
         pipeline,
         last_dsp_ver,
         drift_tx,
+        rec_tx,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_pipeline_block(
     samples: &mut [f32],
     sample_rate: f32,
@@ -187,8 +206,15 @@ fn run_pipeline_block(
     pipeline: &mut AudioPipeline,
     last_dsp_ver: &mut u32,
     drift_tx: &mut audio_core::drift::DriftProducer,
+    rec_tx: &mut Producer<f32>,
 ) {
     let t0 = Instant::now();
+    // Lock-free enrollment recording tap (zero allocation, zero blocking)
+    if controls.recording_active.load(Ordering::Relaxed) {
+        if let Ok(chunk) = rec_tx.write_chunk_uninit(samples.len()) {
+            chunk.fill_from_iter(samples.iter().copied());
+        }
+    }
     let ver = controls.dsp_version.load(Ordering::Relaxed);
     if ver != *last_dsp_ver {
         if let Ok(cfg) = controls.dsp.try_lock() {

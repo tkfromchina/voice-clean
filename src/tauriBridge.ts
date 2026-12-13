@@ -7,9 +7,13 @@ import type {
   AudioDevicesSnapshot,
   DspConfig,
   EngineSnapshot,
+  ModelDownloadProgress,
+  ModelsStatusSnapshot,
   ProcessingMode,
+  RecordingStatusSnapshot,
   RoutingConfig,
   TelemetrySnapshot,
+  VoiceProfileInfo,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -39,6 +43,11 @@ let mockState: EngineSnapshot = {
     monitorDeviceId: "mock-hp",
     monitorEnabled: false,
   },
+  gtcrnEnabled: true,
+  modelsReady: false,
+  profileReady: false,
+  aiReady: false,
+  vadActive: false,
   backendName: "Browser Preview",
   statusMessage: "预览模式（未连接桌面音频后端）",
 };
@@ -79,6 +88,9 @@ export async function fetchTelemetry(): Promise<TelemetrySnapshot> {
       outputPeakDb: -28,
       latencyMs: 0.6,
       cpuPercent: 0.4,
+      vadActive: false,
+      vadSpeechProb: 0.0,
+      aiFrameMs: 0.0,
     };
   }
   return invoke<TelemetrySnapshot>("get_telemetry");
@@ -108,6 +120,14 @@ export async function updateProcessingMode(mode: ProcessingMode): Promise<Engine
   return invoke<EngineSnapshot>("set_processing_mode", { mode });
 }
 
+export async function updateGtcrnEnabled(enabled: boolean): Promise<EngineSnapshot> {
+  if (!isTauriRuntime()) {
+    mockState = { ...mockState, gtcrnEnabled: enabled };
+    return mockState;
+  }
+  return invoke<EngineSnapshot>("set_gtcrn_enabled", { enabled });
+}
+
 export async function updateDspConfig(config: DspConfig): Promise<EngineSnapshot> {
   if (!isTauriRuntime()) {
     mockState = { ...mockState, dsp: config };
@@ -122,6 +142,93 @@ export async function updateRouting(routing: RoutingConfig): Promise<EngineSnaps
     return mockState;
   }
   return invoke<EngineSnapshot>("set_routing", { routing });
+}
+
+export async function fetchModelsStatus(): Promise<ModelsStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      allReady: false,
+      totalBytes: 81_822_893,
+      installedBytes: 0,
+      modelsDir: "~/AppData/VoiceClean/models",
+      models: [
+        { id: "silero_vad", name: "Silero VAD v5", filename: "silero_vad.onnx", role: "vad", required: true, expectedBytes: 2204103, actualBytes: 0, installed: false },
+        { id: "gtcrn_simple", name: "GTCRN Streaming Denoiser", filename: "gtcrn_simple.onnx", role: "denoise", required: true, expectedBytes: 535190, actualBytes: 0, installed: false },
+        { id: "voxlock_enroll", name: "VoxLock Speaker Encoder", filename: "enroll.onnx", role: "enroll", required: true, expectedBytes: 12475387, actualBytes: 0, installed: false },
+        { id: "voxlock_chunk_int8", name: "VoxLock Streaming Extractor (INT8)", filename: "chunk_int8.onnx", role: "extract", required: true, expectedBytes: 66608213, actualBytes: 0, installed: false },
+      ],
+    };
+  }
+  return invoke<ModelsStatusSnapshot>("get_models_status");
+}
+
+export async function startModelsDownload(): Promise<ModelsStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在桌面端下载 AI 模型");
+  }
+  return invoke<ModelsStatusSnapshot>("download_models");
+}
+
+export async function subscribeModelDownload(
+  onProgress: (progress: ModelDownloadProgress) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<ModelDownloadProgress>("model-download-progress", (e) => {
+    onProgress(e.payload);
+  });
+}
+
+export async function fetchVoiceProfileInfo(): Promise<VoiceProfileInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      exists: false,
+      path: "~/AppData/VoiceClean/voice_profile.wav",
+      durationSecs: 0,
+      rmsDb: -120,
+      waveformPeaks: [],
+    };
+  }
+  return invoke<VoiceProfileInfo>("get_voice_profile_info");
+}
+
+export async function startProfileRecording(): Promise<RecordingStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在桌面端录制个人声纹");
+  }
+  return invoke<RecordingStatusSnapshot>("start_profile_recording");
+}
+
+export async function cancelProfileRecording(): Promise<RecordingStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      state: "idle",
+      elapsedSecs: 0,
+      totalSecs: 6,
+      waveformBars: new Array(24).fill(0.08),
+      message: "已取消",
+    };
+  }
+  return invoke<RecordingStatusSnapshot>("cancel_profile_recording");
+}
+
+export async function fetchRecordingStatus(): Promise<RecordingStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      state: "idle",
+      elapsedSecs: 0,
+      totalSecs: 6,
+      waveformBars: new Array(24).fill(0.08),
+      message: "",
+    };
+  }
+  return invoke<RecordingStatusSnapshot>("get_recording_status");
+}
+
+export async function fetchVoiceProfileAudio(): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，无法试听本地声纹样本");
+  }
+  return invoke<string>("get_voice_profile_audio");
 }
 
 export async function fetchAutostart(): Promise<boolean> {

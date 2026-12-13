@@ -5,24 +5,36 @@ import {
   HeadphonesIcon,
   MicIcon,
   MicOffIcon,
+  PlayIcon,
+  RecordDotIcon,
   RefreshIcon,
   SlidersIcon,
+  StopIcon,
   WaveformIcon,
 } from "./components/Icons";
 import {
+  cancelProfileRecording,
   checkForAppUpdate,
   fetchAppVersion,
   fetchAutostart,
   fetchDevices,
   fetchEngineState,
+  fetchModelsStatus,
+  fetchRecordingStatus,
   fetchTelemetry,
+  fetchVoiceProfileAudio,
+  fetchVoiceProfileInfo,
   isTauriRuntime,
   relaunchApp,
+  startModelsDownload,
+  startProfileRecording,
+  subscribeModelDownload,
   subscribeTrayEvents,
   updateAutostart,
   updateDspConfig,
   updateEngineEnabled,
   updateEngineMuted,
+  updateGtcrnEnabled,
   updateProcessingMode,
   updateRouting,
 } from "./tauriBridge";
@@ -31,9 +43,13 @@ import type {
   DspConfig,
   EngineSnapshot,
   EqPreset,
+  ModelDownloadProgress,
+  ModelsStatusSnapshot,
   ProcessingMode,
+  RecordingStatusSnapshot,
   TelemetrySnapshot,
   UpdateState,
+  VoiceProfileInfo,
 } from "./types";
 
 const EQ_PRESET_GAINS: Record<Exclude<EqPreset, "custom">, [number, number, number]> = {
@@ -52,6 +68,10 @@ function formatDb(db: number): string {
   return `${db.toFixed(1)}`;
 }
 
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const App: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>("…");
   const [engine, setEngine] = useState<EngineSnapshot | null>(null);
@@ -63,7 +83,25 @@ export const App: React.FC = () => {
     outputPeakDb: -60,
     latencyMs: 0.6,
     cpuPercent: 0.4,
+    vadActive: false,
+    vadSpeechProb: 0,
+    aiFrameMs: 0,
   });
+  const [modelsStatus, setModelsStatus] = useState<ModelsStatusSnapshot | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgress | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [profileInfo, setProfileInfo] = useState<VoiceProfileInfo | null>(null);
+  const [recording, setRecording] = useState<RecordingStatusSnapshot>({
+    state: "idle",
+    elapsedSecs: 0,
+    totalSecs: 6,
+    waveformBars: new Array(24).fill(0.08),
+    message: "",
+  });
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [isAuditioning, setIsAuditioning] = useState<boolean>(false);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
   const [autostart, setAutostart] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
@@ -115,42 +153,70 @@ export const App: React.FC = () => {
     setDevices(snap);
   }, []);
 
-  // Initial load: dynamic version via getVersion(), engine state, devices, autostart
+  const refreshV2Status = useCallback(async () => {
+    const [mStatus, pInfo, eng] = await Promise.all([
+      fetchModelsStatus(),
+      fetchVoiceProfileInfo(),
+      fetchEngineState(),
+    ]);
+    setModelsStatus(mStatus);
+    setProfileInfo(pInfo);
+    setEngine(eng);
+  }, []);
+
+  // Initial load: dynamic version via getVersion(), engine state, devices, V2 models & profile, autostart
   useEffect(() => {
     let active = true;
     (async () => {
-      const [ver, eng, devs, auto] = await Promise.all([
+      const [ver, eng, devs, auto, mStatus, pInfo] = await Promise.all([
         fetchAppVersion(),
         fetchEngineState(),
         fetchDevices(),
         fetchAutostart(),
+        fetchModelsStatus(),
+        fetchVoiceProfileInfo(),
       ]);
       if (!active) return;
       setAppVersion(ver);
       setEngine(eng);
       setDevices(devs);
       setAutostart(auto);
+      setModelsStatus(mStatus);
+      setProfileInfo(pInfo);
     })();
     return () => {
       active = false;
     };
   }, []);
 
-  // Subscribe to system tray actions
+  // Subscribe to system tray actions & model download progress
   useEffect(() => {
     let unlisteners: Array<() => void> = [];
-    subscribeTrayEvents(
-      (snap) => setEngine(snap),
-      () => {
-        void runUpdateCheck(false);
-      },
-    ).then((fns) => {
-      unlisteners = fns;
+    Promise.all([
+      subscribeTrayEvents(
+        (snap) => setEngine(snap),
+        () => {
+          void runUpdateCheck(false);
+        },
+      ),
+      subscribeModelDownload((prog) => {
+        setDownloadProgress(prog);
+        if (prog.phase === "error") {
+          setDownloadError(prog.message);
+        } else {
+          setDownloadError(null);
+        }
+        if (prog.phase === "done") {
+          void refreshV2Status();
+        }
+      }),
+    ]).then(([trayFns, dlUnlisten]) => {
+      unlisteners = [...trayFns, ...(dlUnlisten ? [dlUnlisten] : [])];
     });
     return () => {
       unlisteners.forEach((fn) => fn());
     };
-  }, [runUpdateCheck]);
+  }, [runUpdateCheck, refreshV2Status]);
 
   // Real-time 30Hz telemetry polling for smooth dual-row level meters
   useEffect(() => {
@@ -162,6 +228,27 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
 
+  // Poll 6-second voiceprint recording progress while active
+  useEffect(() => {
+    if (recording.state !== "recording" && recording.state !== "processing") return;
+    const timer = window.setInterval(() => {
+      fetchRecordingStatus()
+        .then((st) => {
+          setRecording(st);
+          if (st.state === "done") {
+            setProfileError(null);
+            void refreshV2Status();
+          } else if (st.state === "error") {
+            setProfileError(st.message);
+          }
+        })
+        .catch((err) => {
+          setProfileError(err instanceof Error ? err.message : String(err));
+        });
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [recording.state, refreshV2Status]);
+
   // Silent update check 3 seconds after launch (SPEC.md §0.5)
   useEffect(() => {
     if (silentCheckedRef.current || !isTauriRuntime()) return;
@@ -171,6 +258,16 @@ export const App: React.FC = () => {
     }, 3000);
     return () => window.clearTimeout(timer);
   }, [runUpdateCheck]);
+
+  // Cleanup audition audio player on unmount
+  useEffect(() => {
+    return () => {
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleToggleMaster = async () => {
     if (!engine) return;
@@ -187,6 +284,81 @@ export const App: React.FC = () => {
   const handleModeChange = async (mode: ProcessingMode) => {
     const next = await updateProcessingMode(mode);
     setEngine(next);
+  };
+
+  const handleToggleGtcrn = async () => {
+    if (!engine) return;
+    const next = await updateGtcrnEnabled(!engine.gtcrnEnabled);
+    setEngine(next);
+  };
+
+  const handleDownloadModels = async () => {
+    setDownloadError(null);
+    setDownloadProgress({
+      phase: "starting",
+      currentModel: "",
+      completedFiles: 0,
+      totalFiles: modelsStatus?.models.length ?? 4,
+      downloadedBytes: modelsStatus?.installedBytes ?? 0,
+      totalBytes: modelsStatus?.totalBytes ?? 81_822_893,
+      percent: 0,
+      message: "正在连接模型源并准备下载...",
+    });
+    try {
+      await startModelsDownload();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setDownloadError(reason);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleStartRecording = async () => {
+    setProfileError(null);
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      setIsAuditioning(false);
+    }
+    try {
+      const st = await startProfileRecording();
+      setRecording(st);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelRecording = async () => {
+    try {
+      const st = await cancelProfileRecording();
+      setRecording(st);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleAudition = async () => {
+    setProfileError(null);
+    if (isAuditioning && audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      setIsAuditioning(false);
+      return;
+    }
+    try {
+      const dataUrl = await fetchVoiceProfileAudio();
+      const player = new Audio(dataUrl);
+      audioPlayerRef.current = player;
+      player.onended = () => setIsAuditioning(false);
+      player.onerror = () => {
+        setIsAuditioning(false);
+        setProfileError("声纹样本播放失败，请尝试重新录制。");
+      };
+      setIsAuditioning(true);
+      await player.play();
+    } catch (err) {
+      setIsAuditioning(false);
+      setProfileError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleDspPatch = async (patch: Partial<DspConfig>) => {
@@ -231,6 +403,19 @@ export const App: React.FC = () => {
   const dsp = engine?.dsp;
   const routing = engine?.routing;
   const vbCableDetected = devices.outputs.some((d) => d.isVbCable);
+  const isDownloadingModels =
+    downloadProgress !== null &&
+    (downloadProgress.phase === "starting" ||
+      downloadProgress.phase === "downloading" ||
+      downloadProgress.phase === "verifying");
+  const isRecording = recording.state === "recording" || recording.state === "processing";
+  const remainingSecs = Math.max(0, recording.totalSecs - recording.elapsedSecs);
+
+  const displayWaveform: number[] = isRecording
+    ? recording.waveformBars
+    : profileInfo?.exists && profileInfo.waveformPeaks.length > 0
+      ? profileInfo.waveformPeaks
+      : new Array(24).fill(0.1);
 
   return (
     <div className="vc-shell">
@@ -310,7 +495,7 @@ export const App: React.FC = () => {
       </header>
 
       <main className="vc-main">
-        {/* 2. Three-Segment Mode Switcher */}
+        {/* 2. Three-Segment Mode Switcher (V2 Unlocked) */}
         <section aria-label="处理模式">
           <div className="vc-segmented" role="group" aria-label="音频处理模式切换">
             <button
@@ -326,7 +511,6 @@ export const App: React.FC = () => {
               onClick={() => handleModeChange("voice_isolate")}
             >
               仅留我声
-              <span className="vc-mode-tag">V2</span>
             </button>
             <button
               type="button"
@@ -341,16 +525,224 @@ export const App: React.FC = () => {
 
         {engine?.mode === "voice_isolate" && (
           <p className="vc-mode-hint">
-            当前为 V1 引擎：已挂载 Silero VAD / GTCRN / VoxLock 接口占位，暂以 48kHz 纯净 DSP 直通运行。
+            {engine.aiReady
+              ? telemetry.vadActive
+                ? `仅留我声运行中 · Silero VAD 语音活跃 · AI 耗时 ${telemetry.aiFrameMs.toFixed(1)} ms`
+                : "仅留我声运行中 · Silero VAD 静音休眠省电（下游推理已暂停）"
+              : !modelsStatus?.allReady
+                ? "AI 模型尚未下载，当前已平滑降级为 48kHz 纯净 DSP 直通，下载后自动生效。"
+                : !profileInfo?.exists
+                  ? "尚未完成个人声纹建档，当前已平滑降级为 DSP 直通，录制 6 秒声纹后即可过滤他人人声。"
+                  : "正在后台加载 V2 AI 模型（Silero VAD + GTCRN + VoxLock），加载完成前保持平滑直通..."}
           </p>
         )}
         {engine?.mode === "natural_female" && (
           <p className="vc-mode-hint">
-            当前为 V1 引擎：已预留 VoiceConverter 变声槽位，V3 阶段将接入 MeanVC / RVC 实时女声模型。
+            当前已预留 VoiceConverter 变声槽位，V3 阶段将接入 MeanVC / RVC 实时女声模型。
           </p>
         )}
 
-        {/* 3. Device Routing & Anti-Feedback Monitor Card */}
+        {/* 2b. V2 Model Download Banner (shown when models are missing & user uses V2 or started download) */}
+        {modelsStatus && !modelsStatus.allReady && (engine?.mode === "voice_isolate" || isDownloadingModels || downloadError) && (
+          <section className="vc-card" aria-label="AI 模型下载">
+            <div className="vc-vp-body">
+              <div className="vc-vp-header">
+                <div className="vc-row-label">
+                  <span className="vc-row-title">
+                    V2 人声隔离模型包
+                    <span className="vc-pill-warn">未下载</span>
+                  </span>
+                  <span className="vc-row-sub">
+                    Silero VAD + GTCRN + VoxLock INT8（共 {formatMb(modelsStatus.totalBytes)}，纯本地 CPU 推理）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="vc-btn vc-btn--prominent"
+                  disabled={isDownloadingModels}
+                  onClick={() => void handleDownloadModels()}
+                >
+                  <ArrowDownCircleIcon size={14} />
+                  {isDownloadingModels
+                    ? `${Math.round(downloadProgress?.percent ?? 0)}%`
+                    : "一键下载"}
+                </button>
+              </div>
+
+              {(isDownloadingModels || downloadProgress?.phase === "done") && (
+                <>
+                  <div
+                    className="vc-progress-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(downloadProgress?.percent ?? 0)}
+                    aria-label="模型下载进度"
+                  >
+                    <div
+                      className="vc-progress-fill"
+                      style={{ width: `${Math.min(100, Math.max(2, downloadProgress?.percent ?? 0))}%` }}
+                    />
+                  </div>
+                  <span className="vc-inline-note">{downloadProgress?.message}</span>
+                </>
+              )}
+
+              {downloadError && (
+                <span className="vc-inline-error" role="alert">
+                  下载失败：{downloadError}
+                </span>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 3. Voiceprint 6-Second Enrollment & GTCRN Card */}
+        <div className="vc-section-header">
+          <span className="vc-section-title">个人声纹与 AI 隔离</span>
+          {modelsStatus?.allReady ? (
+            <span className="vc-pill-ok">模型已就绪</span>
+          ) : (
+            <button
+              type="button"
+              className="vc-btn vc-btn--tinted"
+              style={{ minHeight: 24, padding: "0 8px", fontSize: "0.6875rem" }}
+              disabled={isDownloadingModels}
+              onClick={() => void handleDownloadModels()}
+            >
+              {isDownloadingModels
+                ? `下载中 ${Math.round(downloadProgress?.percent ?? 0)}%`
+                : "下载 AI 模型"}
+            </button>
+          )}
+        </div>
+
+        <section className="vc-card" aria-label="声纹建档与去底噪">
+          <div className="vc-vp-body">
+            <div className="vc-vp-header">
+              <div className="vc-row-label">
+                <span className="vc-row-title">
+                  个人声纹建档
+                  {profileInfo?.exists ? (
+                    <span className="vc-pill-ok">
+                      已建档 · {profileInfo.durationSecs.toFixed(1)}s
+                    </span>
+                  ) : (
+                    <span className="vc-pill-vad">未建档</span>
+                  )}
+                </span>
+                <span className="vc-row-sub">
+                  {isRecording
+                    ? recording.message
+                    : profileInfo?.exists
+                      ? `已保存最清晰 3 秒声纹（${profileInfo.rmsDb.toFixed(1)} dBFS），用于锁住本人人声`
+                      : "自然朗读 6 秒，自动截取能量最稳定的 3 秒样本过滤室友声音"}
+                </span>
+              </div>
+            </div>
+
+            {/* Real-time recording / enrolled waveform visualization */}
+            <div className="vc-waveform" aria-hidden="true">
+              {displayWaveform.map((amp, idx) => (
+                <span
+                  key={idx}
+                  className={`vc-waveform-bar ${
+                    isRecording
+                      ? "vc-waveform-bar--recording"
+                      : profileInfo?.exists
+                        ? "vc-waveform-bar--enrolled"
+                        : ""
+                  }`}
+                  style={{ height: `${Math.round(Math.max(0.12, Math.min(1, amp)) * 28)}px` }}
+                />
+              ))}
+            </div>
+
+            {isRecording && (
+              <div
+                className="vc-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round((recording.elapsedSecs / recording.totalSecs) * 100)}
+                aria-label="声纹录制进度"
+              >
+                <div
+                  className="vc-progress-fill"
+                  style={{
+                    width: `${Math.min(100, (recording.elapsedSecs / recording.totalSecs) * 100)}%`,
+                    background: "var(--red)",
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="vc-vp-actions">
+              {!isRecording ? (
+                <button
+                  type="button"
+                  className={`vc-btn ${profileInfo?.exists ? "vc-btn--tinted" : "vc-btn--prominent"}`}
+                  onClick={() => void handleStartRecording()}
+                >
+                  <RecordDotIcon size={14} />
+                  {profileInfo?.exists ? "重新录制 6 秒" : "录制 6 秒声纹"}
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="vc-btn vc-btn--danger" disabled>
+                    <RecordDotIcon size={14} />
+                    {recording.state === "processing"
+                      ? "截取声纹中..."
+                      : `录制中 ${remainingSecs.toFixed(1)}s`}
+                  </button>
+                  <button
+                    type="button"
+                    className="vc-btn vc-btn--tinted"
+                    onClick={() => void handleCancelRecording()}
+                  >
+                    取消
+                  </button>
+                </>
+              )}
+
+              {profileInfo?.exists && !isRecording && (
+                <button
+                  type="button"
+                  className="vc-btn vc-btn--tinted"
+                  onClick={() => void handleToggleAudition()}
+                >
+                  {isAuditioning ? <StopIcon size={13} /> : <PlayIcon size={13} />}
+                  {isAuditioning ? "停止试听" : "试听样本"}
+                </button>
+              )}
+            </div>
+
+            {profileError && (
+              <span className="vc-inline-error" role="alert">
+                {profileError}
+              </span>
+            )}
+          </div>
+
+          <div className="vc-row">
+            <div className="vc-row-label">
+              <span className="vc-row-title">GTCRN 流式去底噪</span>
+              <span className="vc-row-sub">
+                超轻量 16kHz CPU 去底噪，仅在「仅留我声」模式下生效
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={engine?.gtcrnEnabled ?? true}
+              aria-label="开启 GTCRN 流式去底噪"
+              className="vc-switch"
+              onClick={() => void handleToggleGtcrn()}
+            />
+          </div>
+        </section>
+
+        {/* 4. Device Routing & Anti-Feedback Monitor Card */}
         <div className="vc-section-header">
           <span className="vc-section-title">设备路由与耳返</span>
           <button
@@ -451,27 +843,6 @@ export const App: React.FC = () => {
               </select>
             </div>
           )}
-        </section>
-
-        {/* 4. Voiceprint 6-Second Enrollment Card (V2 Placeholder) */}
-        <section className="vc-card" aria-label="声纹建档">
-          <div className="vc-row">
-            <div className="vc-row-label">
-              <span className="vc-row-title">
-                个人声纹建档
-                <span className="vc-mode-tag">V2 预留</span>
-              </span>
-              <span className="vc-row-sub">
-                朗读 6 秒自动截取最清晰 3 秒样本，用于滤除房间他人声音
-              </span>
-              <div className="vc-vp-bar" aria-hidden="true">
-                <div className="vc-vp-bar-inner" />
-              </div>
-            </div>
-            <button type="button" className="vc-btn vc-btn--tinted" disabled>
-              录制 6 秒
-            </button>
-          </div>
         </section>
 
         {/* 5. Collapsible DSP Tuning Drawer */}

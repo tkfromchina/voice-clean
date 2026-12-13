@@ -23,13 +23,16 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost http://38-84-202-170.sslip.io https://38-84-202-170.sslip.io:2053; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost http://38-84-202-170.sslip.io https://38-84-202-170.sslip.io:2053; img-src 'self' data:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "resources": {
+      "../models/manifest.json": "models/manifest.json"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

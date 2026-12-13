@@ -1,5 +1,8 @@
-use audio_core::ai::ProcessingMode;
-use audio_core::dsp::{DspConfig, EqPreset};
+use audio_core::ai::{
+    save_voice_profile_wav, ProcessingMode, V2Config, V2Processor, PROFILE_SAMPLES,
+    PROFILE_SAMPLE_RATE,
+};
+use audio_core::dsp::{DspChain, DspConfig, EqPreset, HardLimiter};
 use audio_core::AudioPipeline;
 use clap::{Parser, ValueEnum};
 use std::f32::consts::PI;
@@ -25,7 +28,7 @@ enum PresetArg {
     about = "VoiceClean offline WAV DSP/AI verification tool (macOS & headless Linux)"
 )]
 struct Cli {
-    /// Processing mode: dsp (V1) or full (V2)
+    /// Processing mode: dsp (V1) or full (V2: DSP + Silero VAD + GTCRN + VoxLock)
     #[arg(long, value_enum, default_value = "dsp")]
     mode: ModeArg,
 
@@ -37,9 +40,21 @@ struct Cli {
     #[arg(long)]
     output: Option<PathBuf>,
 
-    /// Optional 3-second voice profile WAV for V2 full mode
+    /// 3-second voice profile WAV for V2 full mode
     #[arg(long)]
     profile: Option<PathBuf>,
+
+    /// Directory containing ONNX models (silero_vad.onnx, gtcrn_simple.onnx, enroll.onnx, chunk_int8.onnx)
+    #[arg(long, default_value = "models")]
+    models_dir: PathBuf,
+
+    /// Disable GTCRN denoiser in V2 full mode
+    #[arg(long, default_value_t = false)]
+    no_gtcrn: bool,
+
+    /// CPU threads for VoxLock ONNX inference (1 or 2)
+    #[arg(long, default_value_t = 2)]
+    threads: usize,
 
     /// EQ preset
     #[arg(long, value_enum, default_value = "natural")]
@@ -48,6 +63,10 @@ struct Cli {
     /// Generate a synthetic 48kHz test WAV with 50Hz hum + speech tone + clipping spikes
     #[arg(long)]
     generate_test: Option<PathBuf>,
+
+    /// Generate a synthetic 3-second 16kHz voice profile WAV for offline testing
+    #[arg(long)]
+    generate_profile: Option<PathBuf>,
 }
 
 fn calc_rms_peak_db(samples: &[f32]) -> (f32, f32) {
@@ -86,9 +105,7 @@ fn generate_synthetic_test_wav(path: &PathBuf) -> Result<(), Box<dyn std::error:
         let t = i as f32 / sample_rate as f32;
         // 50Hz electrical hum (-22 dBFS) throughout
         let hum = 0.08 * (2.0 * PI * 50.0 * t).sin();
-        // Segment 0..1s: silence + hum only (tests HPF + Noise Gate)
-        // Segment 1..3s: speech-like harmonic burst + clipping spikes (tests EQ + -1.5 dBFS Limiter)
-        // Segment 3..4s: hum tail (tests smooth gate release)
+        // Segment 1..3s: speech-like harmonic burst + clipping spikes
         let voice = if (1.0..3.0).contains(&t) {
             let env = ((t - 1.0) * PI).sin().abs();
             env * (0.28 * (2.0 * PI * 220.0 * t).sin()
@@ -108,6 +125,17 @@ fn generate_synthetic_test_wav(path: &PathBuf) -> Result<(), Box<dyn std::error:
     }
     writer.finalize()?;
     Ok(())
+}
+
+fn generate_synthetic_profile_wav(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    let mut samples = vec![0.0f32; PROFILE_SAMPLES];
+    for (i, s) in samples.iter_mut().enumerate() {
+        let t = i as f32 / PROFILE_SAMPLE_RATE as f32;
+        *s = 0.25 * (2.0 * PI * 220.0 * t).sin()
+            + 0.14 * (2.0 * PI * 660.0 * t).sin()
+            + 0.07 * (2.0 * PI * 1800.0 * t).sin();
+    }
+    save_voice_profile_wav(path, &samples).map_err(|e| e.into())
 }
 
 fn read_mono_wav(path: &PathBuf) -> Result<(u32, Vec<f32>), Box<dyn std::error::Error>> {
@@ -162,20 +190,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref gen_path) = cli.generate_test {
         generate_synthetic_test_wav(gen_path)?;
         println!("Generated synthetic 48kHz test WAV: {}", gen_path.display());
-        if cli.input.is_none() {
+    }
+    if let Some(ref prof_path) = cli.generate_profile {
+        generate_synthetic_profile_wav(prof_path)?;
+        println!("Generated synthetic 3s 16kHz profile WAV: {}", prof_path.display());
+    }
+    if cli.input.is_none() {
+        if cli.generate_test.is_some() || cli.generate_profile.is_some() {
             return Ok(());
         }
+        return Err("Missing --input <path.wav> (or pass --generate-test / --generate-profile)".into());
     }
 
-    let input_path = cli
-        .input
-        .ok_or("Missing --input <path.wav> (or pass --generate-test <path.wav>)")?;
+    let input_path = cli.input.unwrap();
     let output_path = cli
         .output
         .unwrap_or_else(|| input_path.with_file_name("output_processed.wav"));
 
     let (sample_rate, mut samples) = read_mono_wav(&input_path)?;
     let (in_rms_db, in_peak_db) = calc_rms_peak_db(&samples);
+    let audio_duration_secs = samples.len() as f64 / sample_rate as f64;
+    let frame_size = ((sample_rate as usize) / 100).max(160); // 10ms frames (480 @ 48kHz)
 
     let mut cfg = DspConfig::default();
     cfg.eq_preset = match cli.preset {
@@ -184,44 +219,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PresetArg::Esports => EqPreset::Esports,
     };
 
-    let mut pipeline = AudioPipeline::new(sample_rate as f32, cfg);
-    match cli.mode {
-        ModeArg::Dsp => pipeline.set_mode(ProcessingMode::OriginalDsp),
-        ModeArg::Full => {
-            if let Some(ref profile) = cli.profile {
-                println!(
-                    "[V2 Placeholder] Loaded voice profile path: {} (bypass active in V1)",
-                    profile.display()
-                );
+    let (output_samples, frame_count, elapsed, mode_desc) = match cli.mode {
+        ModeArg::Dsp => {
+            let mut pipeline = AudioPipeline::new(sample_rate as f32, cfg);
+            pipeline.set_mode(ProcessingMode::OriginalDsp);
+            let mut frames = 0usize;
+            let start = Instant::now();
+            for chunk in samples.chunks_mut(frame_size) {
+                pipeline.process_block(chunk);
+                frames += 1;
             }
-            pipeline.set_mode(ProcessingMode::VoiceIsolate);
+            (samples, frames, start.elapsed(), "V1 DSP (48kHz Pure Passthrough)".to_string())
         }
-    }
+        ModeArg::Full => {
+            let profile_path = cli
+                .profile
+                .ok_or("V2 full mode requires --profile <3s.wav>")?;
 
-    let frame_size = ((sample_rate as usize) / 100).max(160); // 10ms frames (480 @ 48kHz)
-    let mut frame_count = 0usize;
-    let start = Instant::now();
-    for chunk in samples.chunks_mut(frame_size) {
-        pipeline.process_block(chunk);
-        frame_count += 1;
-    }
-    let elapsed = start.elapsed();
+            let mut v2_cfg = V2Config::new(sample_rate, cli.models_dir.clone(), profile_path);
+            v2_cfg.gtcrn_enabled = !cli.no_gtcrn;
+            v2_cfg.voxlock_threads = cli.threads.clamp(1, 2);
 
-    write_mono_wav(&output_path, sample_rate, &samples)?;
+            let mut dsp = DspChain::new(sample_rate as f32, cfg);
+            let mut post_limiter =
+                HardLimiter::new(sample_rate as f32, HardLimiter::DEFAULT_CEILING_DB);
+            let mut v2 = V2Processor::from_config(&v2_cfg)
+                .map_err(|e| format!("Failed to initialize V2 AI pipeline: {e}"))?;
 
-    let (out_rms_db, out_peak_db) = calc_rms_peak_db(&samples);
-    let audio_duration_secs = samples.len() as f64 / sample_rate as f64;
+            let mut out_samples = Vec::with_capacity(samples.len() + sample_rate as usize);
+            let mut frames = 0usize;
+            let start = Instant::now();
+
+            for chunk in samples.chunks_mut(frame_size) {
+                dsp.process_block(chunk);
+                v2.process_chunk(chunk, &mut out_samples)
+                    .map_err(|e| format!("V2 processing error: {e}"))?;
+                frames += 1;
+            }
+            v2.flush_offline(&mut out_samples)
+                .map_err(|e| format!("V2 flush error: {e}"))?;
+            out_samples.truncate(samples.len());
+            // Enforce -1.5 dBFS ceiling after upsampling
+            for s in &mut out_samples {
+                *s = post_limiter.process_sample(*s);
+            }
+
+            let desc = format!(
+                "V2 Full (DSP -> 16kHz Silero VAD -> {}VoxLock -> {}Hz)",
+                if v2_cfg.gtcrn_enabled { "GTCRN -> " } else { "" },
+                sample_rate
+            );
+            (out_samples, frames, start.elapsed(), desc)
+        }
+    };
+
+    write_mono_wav(&output_path, sample_rate, &output_samples)?;
+
+    let (out_rms_db, out_peak_db) = calc_rms_peak_db(&output_samples);
     let rtf = elapsed.as_secs_f64() / audio_duration_secs.max(1e-6);
     let avg_frame_us = elapsed.as_secs_f64() * 1e6 / frame_count.max(1) as f64;
     let peak_pass = out_peak_db <= -1.49;
     let rtf_pass = rtf < 0.5;
 
     println!("================ VoiceClean Offline Test Report ================");
-    println!("Mode          : {:?}", cli.mode);
+    println!("Mode          : {}", mode_desc);
     println!("Input WAV     : {} ({} Hz, {:.2}s)", input_path.display(), sample_rate, audio_duration_secs);
     println!("Output WAV    : {}", output_path.display());
-    println!("Before DSP    : RMS = {:6.2} dBFS | Peak = {:6.2} dBFS", in_rms_db, in_peak_db);
-    println!("After  DSP    : RMS = {:6.2} dBFS | Peak = {:6.2} dBFS", out_rms_db, out_peak_db);
+    println!("Before        : RMS = {:6.2} dBFS | Peak = {:6.2} dBFS", in_rms_db, in_peak_db);
+    println!("After         : RMS = {:6.2} dBFS | Peak = {:6.2} dBFS", out_rms_db, out_peak_db);
     println!("Avg Frame Time: {:6.2} us (frame = {} samples / 10ms)", avg_frame_us, frame_size);
     println!("Real-Time RTF : {:.5} (target < 0.50000) -> {}", rtf, if rtf_pass { "PASS" } else { "FAIL" });
     println!("Limiter Check : Peak <= -1.5 dBFS -> {}", if peak_pass { "PASS" } else { "FAIL" });

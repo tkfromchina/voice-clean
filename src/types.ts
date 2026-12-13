@@ -39,6 +39,11 @@ export interface EngineSnapshot {
   mode: ProcessingMode;
   dsp: DspConfig;
   routing: RoutingConfig;
+  gtcrnEnabled: boolean;
+  modelsReady: boolean;
+  profileReady: boolean;
+  aiReady: boolean;
+  vadActive: boolean;
   backendName: string;
   statusMessage: string;
 }
@@ -50,6 +55,55 @@ export interface TelemetrySnapshot {
   outputPeakDb: number;
   latencyMs: number;
   cpuPercent: number;
+  vadActive: boolean;
+  vadSpeechProb: number;
+  aiFrameMs: number;
+}
+
+export interface ModelFileStatus {
+  id: string;
+  name: string;
+  filename: string;
+  role: string;
+  required: boolean;
+  expectedBytes: number;
+  actualBytes: number;
+  installed: boolean;
+}
+
+export interface ModelsStatusSnapshot {
+  allReady: boolean;
+  totalBytes: number;
+  installedBytes: number;
+  modelsDir: string;
+  models: ModelFileStatus[];
+}
+
+export interface ModelDownloadProgress {
+  phase: "starting" | "downloading" | "verifying" | "done" | "error";
+  currentModel: string;
+  completedFiles: number;
+  totalFiles: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string;
+}
+
+export interface VoiceProfileInfo {
+  exists: boolean;
+  path: string;
+  durationSecs: number;
+  rmsDb: number;
+  waveformPeaks: number[];
+}
+
+export interface RecordingStatusSnapshot {
+  state: "idle" | "recording" | "processing" | "done" | "error";
+  elapsedSecs: number;
+  totalSecs: number;
+  waveformBars: number[];
+  message: string;
 }
 
 export type UpdateState =

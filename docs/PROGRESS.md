@@ -20,7 +20,31 @@
       - Before DSP：`RMS = -17.67 dBFS | Peak = +5.44 dBFS`
       - After DSP：`RMS = -18.56 dBFS | Peak = -1.50 dBFS`（严格 <= -1.5 dBFS）
       - Avg Frame Time：`34.37 us`（10ms 帧），`RTF = 0.00344`（远低于 0.5 门限）
-- [ ] **M2: V2 AI 人声隔离链（待启动）**
-  - Silero VAD + GTCRN + VoxLock ONNX 16kHz CPU 独立线程推理 + 6 秒声纹建档
+- [x] **M2: V2 目标说话人声纹过滤（只留我声，过滤室友）**
+  - [x] `models/manifest.json`：核验并写入 4 个官方 ONNX 模型直链、字节数与 SHA256 校验和（`silero_vad.onnx`、`gtcrn_simple.onnx`、`enroll.onnx`、`chunk_int8.onnx`），`.gitignore` 排除大体积 `.onnx` 与临时文件
+  - [x] `crates/audio-core/src/ai/` 完整实现（严格对齐 Beeswax / VoxLock / GTCRN / Silero VAD 真实张量名与维度）：
+    - `vad.rs`：Silero VAD v5/v6（16kHz 512 采样 + 64 采样 context → `[1, 576]` + `state [2, 1, 128]` + `sr [1]`），带 320ms hangover 与静音休眠省电、长静音后自动重置下游状态
+    - `denoise.rs`：GTCRN 流式去底噪（`gtcrn_simple.onnx`，`realfft` 512-pt STFT / 256 hop `sqrt(Hann)` 窗，独立开关）
+    - `voxlock.rs`：VoxLock INT8 目标说话人提取（`enroll.onnx` 提取 `enroll_mag`/`context`，`chunk_int8.onnx` 16kHz CPU 1~2 线程推理 + `Hann^2` Overlap-Add）
+    - `profile.rs`：6 秒录音自动截取能量最稳定最清晰 3 秒 16kHz 单声道片段（`rubato` 重采样 + 过小音量/削波检测），原子保存 `voice_profile.wav` 并输出波形预览数据
+    - `pipeline.rs`：`V2Processor`（`48kHz DSP → rubato 16kHz → Silero VAD → 可选 GTCRN → VoxLock → rubato 48kHz`）与无锁 SPSC 后台线程 `RealtimeVoiceIsolator`（实时音频回调零堆分配、零阻塞，模型未就绪或单帧超时自动平滑交叉淡化降级直通；V1 模式 48kHz 原样直通不经过重采样与 AI）
+  - [x] `src-tauri` 桌面壳接通：`models.rs` 一键下载缺失模型 + 实时进度事件 + SHA256 校验；`audio/mod.rs` + `cpal_mac.rs` + `wasapi_win.rs` 无锁 SPSC 6 秒录音分流、实时波形采样、声纹试听（`data:audio/wav;base64`）与 V2 AI 引擎热重载
+  - [x] Apple HIG 前端补全：解锁顶部三段切换器「仅留我声」模式、模型缺失一键下载与原生进度条、声纹建档卡片（6 秒倒计时录制、实时波形反馈、已建档状态标识、试听样本/重录按钮）与 GTCRN 去底噪独立开关，全部错误显式反馈
+  - [x] `.github/workflows/release.yml` 与 `tauri.conf.json`：Windows NSIS 构建前校验并打包 `onnxruntime.dll` 与 `models/manifest.json`，保持原有 `latest.json` 与 VPS 原子更新链路不变
+  - [x] 门禁与真实 ONNX 模型端到端验收全部绿灯：
+    - `npm run build`（`tsc && vite build`）：PASS
+    - `node scripts/sync-version.mjs --check`：PASS（`0.1.0` 三处一致）
+    - `cargo test -p audio-core`：PASS（11/11 单元测试通过，0 警告）
+    - `cargo check --bins`：PASS（`audio-core` + `src-tauri` 0 错误 0 警告）
+    - `offline_test --release --mode dsp`（48kHz 4s 合成测试音频）：
+      - Before：`RMS = -17.67 dBFS | Peak = +5.44 dBFS`
+      - After：`RMS = -18.56 dBFS | Peak = -1.50 dBFS`（PASS <= -1.5 dBFS）
+      - Avg Frame Time：`5.94 us`（10ms 帧），`RTF = 0.00059`（PASS < 0.5）
+    - `offline_test --release --mode full`（真实 4 个 ONNX 模型端到端推理，CPU 2 线程）：
+      - 4 个官方模型下载与 SHA256 校验：4/4 PASS
+      - Before：`RMS = -17.67 dBFS | Peak = +5.44 dBFS`
+      - After：`RMS = -44.47 dBFS | Peak = -19.62 dBFS`（PASS <= -1.5 dBFS）
+      - Avg Frame Time：`3988.99 us`（10ms 帧），`RTF = 0.39890`（PASS < 0.5）
+  - [ ] 待 Mac 实测真实人声与双人说话隔离效果后打 `v0.2.0` 标签触发 Windows CI 正式发布
 - [ ] **M3: V3 实时自然女声（待启动）**
   - MeanVC 零样本 / RVC CUDA 变声实现

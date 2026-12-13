@@ -9,6 +9,13 @@
 *.wav
 !tests/fixtures/*.wav
 
+# Large ONNX models & staged runtime binaries (never commit)
+models/*.onnx
+models/*.tmp
+src-tauri/resources/*.dll
+src-tauri/resources/*.dylib
+src-tauri/resources/*.so
+
 # OS & editor files
 .DS_Store
 Thumbs.db

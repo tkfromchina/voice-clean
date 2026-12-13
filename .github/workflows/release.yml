@@ -83,6 +83,33 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Stage ONNX Runtime DLL & verify models/manifest.json for Windows NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path -LiteralPath "models\manifest.json")) {
+            Write-Error "Missing models/manifest.json!"
+          }
+          $resDir = Join-Path $PWD "src-tauri\resources"
+          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+
+          # Build audio-core once in release so ort-sys copies onnxruntime.dll into target/release
+          cargo build --release -p audio-core
+          $ortDll = Get-ChildItem -Path "target\release" -Filter "onnxruntime.dll" -Recurse | Select-Object -First 1
+          if (-not $ortDll) {
+            # Fallback: fetch official pinned Microsoft.ML.OnnxRuntime win-x64 DLL from NuGet
+            $nupkg = Join-Path $env:TEMP "ort-1.22.0.nupkg"
+            $extractDir = Join-Path $env:TEMP "ort-1.22.0"
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.22.0" -OutFile $nupkg
+            Expand-Archive -Path $nupkg -DestinationPath $extractDir -Force
+            $ortDll = Get-Item (Join-Path $extractDir "runtimes\win-x64\native\onnxruntime.dll")
+          }
+          Copy-Item -LiteralPath $ortDll.FullName -Destination (Join-Path $resDir "onnxruntime.dll") -Force
+          if (-not (Test-Path -LiteralPath (Join-Path $resDir "onnxruntime.dll"))) {
+            Write-Error "Failed to stage onnxruntime.dll for NSIS bundle!"
+          }
+          Write-Host "Staged onnxruntime.dll and verified models/manifest.json"
+
       - name: Build signed NSIS installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -91,7 +118,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: npm run tauri
-          args: --bundles nsis
+          args: --bundles nsis --config '{"bundle":{"resources":{"../models/manifest.json":"models/manifest.json","resources/onnxruntime.dll":"onnxruntime.dll"}}}'
 
       - name: Generate Tauri v2 latest.json manifest
         shell: pwsh

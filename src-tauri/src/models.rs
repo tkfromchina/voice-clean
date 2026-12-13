@@ -1,0 +1,226 @@
+use audio_core::ai::{
+    check_models_status, load_manifest_from_dir_or_embedded, verify_file_sha256,
+    ModelsStatusSnapshot,
+};
+use serde::Serialize;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadProgress {
+    pub phase: String, // "starting" | "downloading" | "verifying" | "done" | "error"
+    pub current_model: String,
+    pub completed_files: usize,
+    pub total_files: usize,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f32,
+    pub message: String,
+}
+
+pub struct ModelDownloader {
+    in_progress: Arc<AtomicBool>,
+}
+
+impl Default for ModelDownloader {
+    fn default() -> Self {
+        Self {
+            in_progress: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl ModelDownloader {
+    pub fn download_missing_models(
+        &self,
+        app: AppHandle,
+        models_dir: PathBuf,
+        on_finished: impl FnOnce() + Send + 'static,
+    ) -> Result<ModelsStatusSnapshot, String> {
+        if self
+            .in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("模型正在下载中，请稍候。".into());
+        }
+
+        let flag = self.in_progress.clone();
+        let dir_clone = models_dir.clone();
+
+        std::thread::Builder::new()
+            .name("voiceclean-model-dl".into())
+            .spawn(move || {
+                let result = run_download_loop(&app, &dir_clone);
+                flag.store(false, Ordering::SeqCst);
+                match result {
+                    Ok(()) => {
+                        on_finished();
+                        let snap = check_models_status(&dir_clone);
+                        let _ = app.emit(
+                            "model-download-progress",
+                            ModelDownloadProgress {
+                                phase: "done".into(),
+                                current_model: String::new(),
+                                completed_files: snap.models.len(),
+                                total_files: snap.models.len(),
+                                downloaded_bytes: snap.total_bytes,
+                                total_bytes: snap.total_bytes,
+                                percent: 100.0,
+                                message: "全部 V2 AI 模型已就绪并通过 SHA256 校验".into(),
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let _ = app.emit(
+                            "model-download-progress",
+                            ModelDownloadProgress {
+                                phase: "error".into(),
+                                current_model: String::new(),
+                                completed_files: 0,
+                                total_files: 0,
+                                downloaded_bytes: 0,
+                                total_bytes: 0,
+                                percent: 0.0,
+                                message: err,
+                            },
+                        );
+                    }
+                }
+            })
+            .map_err(|e| {
+                self.in_progress.store(false, Ordering::SeqCst);
+                format!("无法启动下载线程: {e}")
+            })?;
+
+        Ok(check_models_status(&models_dir))
+    }
+}
+
+fn run_download_loop(app: &AppHandle, models_dir: &PathBuf) -> Result<(), String> {
+    std::fs::create_dir_all(models_dir)
+        .map_err(|e| format!("无法创建模型目录 {}: {e}", models_dir.display()))?;
+
+    let manifest = load_manifest_from_dir_or_embedded(models_dir);
+    let total_bytes: u64 = manifest.models.iter().map(|m| m.bytes).sum();
+    let total_files = manifest.models.len();
+
+    let mut base_downloaded = 0u64;
+    let mut completed_files = 0usize;
+
+    for entry in &manifest.models {
+        let target_path = models_dir.join(&entry.filename);
+        if let Ok(meta) = std::fs::metadata(&target_path) {
+            if meta.is_file() && meta.len() == entry.bytes {
+                if verify_file_sha256(&target_path, &entry.sha256).is_ok() {
+                    base_downloaded += entry.bytes;
+                    completed_files += 1;
+                    continue;
+                }
+            }
+        }
+
+        let _ = app.emit(
+            "model-download-progress",
+            ModelDownloadProgress {
+                phase: "downloading".into(),
+                current_model: entry.name.clone(),
+                completed_files,
+                total_files,
+                downloaded_bytes: base_downloaded,
+                total_bytes,
+                percent: (base_downloaded as f32 / total_bytes.max(1) as f32 * 100.0).min(99.0),
+                message: format!("正在下载 {}...", entry.name),
+            },
+        );
+
+        let resp = ureq::get(&entry.url)
+            .header("User-Agent", "VoiceClean-Desktop")
+            .call()
+            .map_err(|e| format!("下载 {} 失败（网络错误）: {e}", entry.filename))?;
+
+        let tmp_path = models_dir.join(format!("{}.tmp", entry.filename));
+        let mut out_file = File::create(&tmp_path)
+            .map_err(|e| format!("无法创建临时文件 {}: {e}", tmp_path.display()))?;
+
+        let mut reader = resp.into_body().into_reader();
+        let mut buf = [0u8; 64 * 1024];
+        let mut file_downloaded = 0u64;
+        let mut last_emit_bytes = 0u64;
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("读取 {} 数据流中断: {e}", entry.filename))?;
+            if n == 0 {
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("写入 {} 失败: {e}", tmp_path.display()))?;
+            file_downloaded += n as u64;
+
+            if file_downloaded - last_emit_bytes >= 256 * 1024 {
+                last_emit_bytes = file_downloaded;
+                let agg = base_downloaded + file_downloaded;
+                let pct = (agg as f32 / total_bytes.max(1) as f32 * 100.0).min(99.0);
+                let _ = app.emit(
+                    "model-download-progress",
+                    ModelDownloadProgress {
+                        phase: "downloading".into(),
+                        current_model: entry.name.clone(),
+                        completed_files,
+                        total_files,
+                        downloaded_bytes: agg,
+                        total_bytes,
+                        percent: pct,
+                        message: format!(
+                            "正在下载 {} ({:.1}/{:.1} MB)",
+                            entry.name,
+                            agg as f64 / (1024.0 * 1024.0),
+                            total_bytes as f64 / (1024.0 * 1024.0)
+                        ),
+                    },
+                );
+            }
+        }
+        out_file
+            .flush()
+            .map_err(|e| format!("刷新 {} 缓存失败: {e}", tmp_path.display()))?;
+        drop(out_file);
+
+        let _ = app.emit(
+            "model-download-progress",
+            ModelDownloadProgress {
+                phase: "verifying".into(),
+                current_model: entry.name.clone(),
+                completed_files,
+                total_files,
+                downloaded_bytes: base_downloaded + file_downloaded,
+                total_bytes,
+                percent: ((base_downloaded + file_downloaded) as f32 / total_bytes.max(1) as f32
+                    * 100.0)
+                    .min(99.0),
+                message: format!("正在校验 {} SHA256...", entry.name),
+            },
+        );
+
+        if let Err(err) = verify_file_sha256(&tmp_path, &entry.sha256) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        std::fs::rename(&tmp_path, &target_path)
+            .map_err(|e| format!("保存模型 {} 失败: {e}", target_path.display()))?;
+
+        base_downloaded += entry.bytes;
+        completed_files += 1;
+    }
+
+    Ok(())
+}

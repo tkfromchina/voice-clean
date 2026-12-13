@@ -1,10 +1,17 @@
 mod audio;
+mod models;
 mod tray;
 
-use audio::{AudioDevicesSnapshot, AudioEngineManager, EngineSnapshot, RoutingConfig, TelemetrySnapshot};
-use audio_core::ai::ProcessingMode;
+use audio::{
+    AudioDevicesSnapshot, AudioEngineManager, EngineSnapshot, RecordingStatusSnapshot,
+    RoutingConfig, TelemetrySnapshot,
+};
+use audio_core::ai::{ModelsStatusSnapshot, ProcessingMode, VoiceProfileInfo};
 use audio_core::dsp::DspConfig;
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use base64::Engine as _;
+use models::ModelDownloader;
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 #[tauri::command]
@@ -38,6 +45,11 @@ fn set_processing_mode(mode: ProcessingMode, engine: State<'_, AudioEngineManage
 }
 
 #[tauri::command]
+fn set_gtcrn_enabled(enabled: bool, engine: State<'_, AudioEngineManager>) -> EngineSnapshot {
+    engine.set_gtcrn_enabled(enabled)
+}
+
+#[tauri::command]
 fn set_dsp_config(config: DspConfig, engine: State<'_, AudioEngineManager>) -> EngineSnapshot {
     engine.set_dsp_config(config)
 }
@@ -45,6 +57,66 @@ fn set_dsp_config(config: DspConfig, engine: State<'_, AudioEngineManager>) -> E
 #[tauri::command]
 fn set_routing(routing: RoutingConfig, engine: State<'_, AudioEngineManager>) -> EngineSnapshot {
     engine.set_routing(routing)
+}
+
+#[tauri::command]
+fn get_models_status(engine: State<'_, AudioEngineManager>) -> ModelsStatusSnapshot {
+    engine.models_status()
+}
+
+#[tauri::command]
+fn download_models(
+    app: AppHandle,
+    engine: State<'_, AudioEngineManager>,
+    downloader: State<'_, ModelDownloader>,
+) -> Result<ModelsStatusSnapshot, String> {
+    let models_dir = engine.models_dir();
+    let app_for_reload = app.clone();
+    downloader.download_missing_models(app, models_dir, move || {
+        let eng = app_for_reload.state::<AudioEngineManager>();
+        let snap = eng.reload_ai_engine();
+        let _ = app_for_reload.emit("engine-state-changed", snap);
+    })
+}
+
+#[tauri::command]
+fn get_voice_profile_info(engine: State<'_, AudioEngineManager>) -> VoiceProfileInfo {
+    engine.profile_info()
+}
+
+#[tauri::command]
+fn start_profile_recording(
+    app: AppHandle,
+    engine: State<'_, AudioEngineManager>,
+) -> Result<RecordingStatusSnapshot, String> {
+    let app_for_reload = app.clone();
+    engine.start_profile_recording(move || {
+        let eng = app_for_reload.state::<AudioEngineManager>();
+        let snap = eng.reload_ai_engine();
+        let _ = app_for_reload.emit("engine-state-changed", snap);
+    })
+}
+
+#[tauri::command]
+fn cancel_profile_recording(engine: State<'_, AudioEngineManager>) -> RecordingStatusSnapshot {
+    engine.cancel_profile_recording()
+}
+
+#[tauri::command]
+fn get_recording_status(engine: State<'_, AudioEngineManager>) -> RecordingStatusSnapshot {
+    engine.recording_status()
+}
+
+#[tauri::command]
+fn get_voice_profile_audio(engine: State<'_, AudioEngineManager>) -> Result<String, String> {
+    let path = engine.profile_path();
+    if !path.is_file() {
+        return Err("尚未录制个人声纹样本。".into());
+    }
+    let bytes =
+        std::fs::read(&path).map_err(|e| format!("读取声纹音频失败 ({}): {e}", path.display()))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:audio/wav;base64,{encoded}"))
 }
 
 #[tauri::command]
@@ -63,6 +135,12 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
     launcher.is_enabled().map_err(|e| e.to_string())
 }
 
+fn resolve_app_data_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("voice-clean"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -75,8 +153,10 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AudioEngineManager::new())
+        .manage(ModelDownloader::default())
         .setup(|app| {
+            let data_dir = resolve_app_data_dir(app.handle());
+            app.manage(AudioEngineManager::new(data_dir));
             tray::setup_tray(app.handle())?;
             // Support silent autostart to tray when launched with --silent
             if std::env::args().any(|arg| arg == "--silent") {
@@ -100,8 +180,16 @@ pub fn run() {
             set_engine_enabled,
             set_engine_muted,
             set_processing_mode,
+            set_gtcrn_enabled,
             set_dsp_config,
             set_routing,
+            get_models_status,
+            download_models,
+            get_voice_profile_info,
+            start_profile_recording,
+            cancel_profile_recording,
+            get_recording_status,
+            get_voice_profile_audio,
             get_autostart,
             set_autostart,
         ])

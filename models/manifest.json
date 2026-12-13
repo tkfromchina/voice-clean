@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "id": "silero_vad",
+      "name": "Silero VAD v5",
+      "filename": "silero_vad.onnx",
+      "role": "vad",
+      "required": true,
+      "url": "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx",
+      "bytes": 2204103,
+      "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+    },
+    {
+      "id": "gtcrn_simple",
+      "name": "GTCRN Streaming Denoiser",
+      "filename": "gtcrn_simple.onnx",
+      "role": "denoise",
+      "required": true,
+      "url": "https://raw.githubusercontent.com/Xiaobin-Rong/gtcrn/main/stream/onnx_models/gtcrn_simple.onnx",
+      "bytes": 535190,
+      "sha256": "b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87"
+    },
+    {
+      "id": "voxlock_enroll",
+      "name": "VoxLock Speaker Encoder",
+      "filename": "enroll.onnx",
+      "role": "enroll",
+      "required": true,
+      "url": "https://huggingface.co/arbazsiddiqui/voxlock/resolve/a50f4e1d109301d4b6f61dec57ebb1a61e7d8f03/onnx/enroll.onnx",
+      "bytes": 12475387,
+      "sha256": "86645cba23f207def0b31a6e74a615d3b7a813b4fdf957c53b3af2905ba2ffd3"
+    },
+    {
+      "id": "voxlock_chunk_int8",
+      "name": "VoxLock Streaming Extractor (INT8)",
+      "filename": "chunk_int8.onnx",
+      "role": "extract",
+      "required": true,
+      "url": "https://huggingface.co/arbazsiddiqui/voxlock/resolve/a50f4e1d109301d4b6f61dec57ebb1a61e7d8f03/onnx/chunk_int8.onnx",
+      "bytes": 66608213,
+      "sha256": "f0d2b0aaf95affe8894ea008d0105be4f5f5354f7244835534c31b1a7dd4699a"
+    }
+  ]
+}

@@ -506,19 +506,102 @@ body {
   cursor: not-allowed;
 }
 
-/* ---------- Voiceprint Placeholder Card ---------- */
-.vc-vp-bar {
-  margin-top: 8px;
+/* ---------- Voiceprint Enrollment & V2 Model Card ---------- */
+.vc-vp-body {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vc-vp-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vc-waveform {
+  height: 36px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--fill-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.vc-waveform-bar {
+  flex: 1;
+  min-height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--label-3);
+  transition: height 75ms linear, background-color var(--dur-fast) ease;
+}
+
+.vc-waveform-bar--recording {
+  background: var(--red);
+}
+
+.vc-waveform-bar--enrolled {
+  background: var(--accent);
+}
+
+.vc-vp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vc-progress-track {
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--fill-2);
   overflow: hidden;
 }
 
-.vc-vp-bar-inner {
-  width: 0%;
+.vc-progress-fill {
   height: 100%;
+  border-radius: var(--radius-pill);
   background: var(--accent);
+  transition: width 160ms ease-out;
+}
+
+.vc-inline-error {
+  font-size: 0.75rem;
+  color: var(--red);
+  line-height: 1.4;
+}
+
+.vc-inline-note {
+  font-size: 0.75rem;
+  color: var(--label-2);
+  line-height: 1.4;
+}
+
+.vc-btn--danger {
+  background: rgba(255, 59, 48, 0.14);
+  color: var(--red);
+}
+
+.vc-pill-warn {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--orange);
+  background: rgba(255, 149, 0, 0.14);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.vc-pill-vad {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--fill-2);
+  padding: 1px 6px;
+  border-radius: 5px;
 }
 
 /* ---------- Collapsible Tuning Drawer ---------- */
