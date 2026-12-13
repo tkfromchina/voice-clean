@@ -1,7 +1,8 @@
 use audio_core::ai::{
-    check_models_status, extract_best_3s_profile, inspect_voice_profile, save_voice_profile_wav,
-    ModelsStatusSnapshot, ProcessingMode, V2SharedState, VoiceProfileInfo,
-    RECORDING_DURATION_SECS, VOICE_PROFILE_FILENAME,
+    check_models_status, extract_best_3s_profile, inspect_rvc_voice_model, inspect_voice_profile,
+    save_voice_profile_wav, scan_voice_models, ModelsStatusSnapshot, ProcessingMode, V2SharedState,
+    V3SharedState, VcRuntimeParams, VoiceModelInfo, VoiceProfileInfo, RECORDING_DURATION_SECS,
+    VOICE_PROFILE_FILENAME,
 };
 use audio_core::dsp::DspConfig;
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -62,9 +63,14 @@ pub struct EngineSnapshot {
     pub routing: RoutingConfig,
     pub gtcrn_enabled: bool,
     pub models_ready: bool,
+    pub v3_models_ready: bool,
     pub profile_ready: bool,
     pub ai_ready: bool,
     pub vad_active: bool,
+    pub vc_params: VcRuntimeParams,
+    pub vc_ready: bool,
+    pub vc_backend: String,
+    pub vc_error: Option<String>,
     pub backend_name: String,
     pub status_message: String,
 }
@@ -81,6 +87,7 @@ pub struct TelemetrySnapshot {
     pub vad_active: bool,
     pub vad_speech_prob: f32,
     pub ai_frame_ms: f32,
+    pub vc_frame_ms: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,7 +150,7 @@ impl AtomicTelemetry {
         self.cpu_percent_bits.store(cpu_percent.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn load(&self, v2: &V2SharedState) -> TelemetrySnapshot {
+    pub fn load(&self, v2: &V2SharedState, v3: &V3SharedState) -> TelemetrySnapshot {
         TelemetrySnapshot {
             input_rms_db: f32::from_bits(self.input_rms_bits.load(Ordering::Relaxed)),
             input_peak_db: f32::from_bits(self.input_peak_bits.load(Ordering::Relaxed)),
@@ -154,6 +161,7 @@ impl AtomicTelemetry {
             vad_active: v2.is_vad_active(),
             vad_speech_prob: v2.vad_probability(),
             ai_frame_ms: v2.ai_frame_ms(),
+            vc_frame_ms: v3.vc_frame_ms(),
         }
     }
 }
@@ -168,12 +176,20 @@ pub struct SharedControls {
     pub capture_sample_rate: AtomicU32,
     pub recording_active: AtomicBool,
     pub v2_shared: Arc<V2SharedState>,
+    pub v3_shared: Arc<V3SharedState>,
+    pub vc_params: Mutex<VcRuntimeParams>,
     pub models_dir: PathBuf,
+    pub voices_dir: PathBuf,
     pub profile_path: PathBuf,
 }
 
 impl SharedControls {
-    pub fn new(models_dir: PathBuf, profile_path: PathBuf) -> Self {
+    pub fn new(models_dir: PathBuf, voices_dir: PathBuf, profile_path: PathBuf) -> Self {
+        let mut vc_params = VcRuntimeParams::default();
+        vc_params.with_isolation = profile_path.is_file();
+        let v3_shared = Arc::new(V3SharedState::default());
+        v3_shared.apply_params(&vc_params);
+
         Self {
             enabled: AtomicBool::new(true),
             muted: AtomicBool::new(false),
@@ -184,9 +200,29 @@ impl SharedControls {
             capture_sample_rate: AtomicU32::new(48_000),
             recording_active: AtomicBool::new(false),
             v2_shared: Arc::new(V2SharedState::default()),
+            v3_shared,
+            vc_params: Mutex::new(vc_params),
             models_dir,
+            voices_dir,
             profile_path,
         }
+    }
+
+    pub fn resolved_voice_selection(&self) -> (Option<PathBuf>, u32) {
+        let params = self.vc_params.lock().unwrap();
+        let Some(ref filename) = params.selected_voice else {
+            return (None, 40_000);
+        };
+        let path = self.voices_dir.join(filename);
+        if !path.is_file() {
+            return (None, 40_000);
+        }
+        let sr = scan_voice_models(&self.voices_dir)
+            .into_iter()
+            .find(|v| &v.filename == filename)
+            .map(|v| v.sample_rate)
+            .unwrap_or(40_000);
+        (Some(path), sr)
     }
 }
 
@@ -207,10 +243,11 @@ pub struct AudioEngineManager {
 impl AudioEngineManager {
     pub fn new(app_data_dir: PathBuf) -> Self {
         let models_dir = app_data_dir.join("models");
+        let voices_dir = models_dir.join("voices");
         let profile_path = app_data_dir.join(VOICE_PROFILE_FILENAME);
-        let _ = std::fs::create_dir_all(&models_dir);
+        let _ = std::fs::create_dir_all(&voices_dir);
 
-        let controls = Arc::new(SharedControls::new(models_dir, profile_path));
+        let controls = Arc::new(SharedControls::new(models_dir, voices_dir, profile_path));
         let telemetry = Arc::new(AtomicTelemetry::default());
         let devices = Self::list_devices_internal();
 
@@ -270,8 +307,79 @@ impl AudioEngineManager {
         self.controls.models_dir.clone()
     }
 
+    pub fn voices_dir(&self) -> PathBuf {
+        self.controls.voices_dir.clone()
+    }
+
     pub fn profile_path(&self) -> PathBuf {
         self.controls.profile_path.clone()
+    }
+
+    pub fn list_voice_models(&self) -> Vec<VoiceModelInfo> {
+        scan_voice_models(&self.controls.voices_dir)
+    }
+
+    pub fn import_voice_model(&self, source_path: PathBuf) -> Result<VoiceModelInfo, String> {
+        if !source_path.is_file() {
+            return Err("所选音色文件不存在。".into());
+        }
+        let is_onnx = source_path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("onnx"));
+        if !is_onnx {
+            return Err("仅支持导入 .onnx 格式的 RVC 音色模型。".into());
+        }
+        // Dynamically validate ONNX tensor contract BEFORE copying into voices/
+        inspect_rvc_voice_model(&source_path)?;
+
+        let filename = source_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("无法读取文件名")?
+            .to_string();
+        std::fs::create_dir_all(&self.controls.voices_dir)
+            .map_err(|e| format!("无法创建音色目录: {e}"))?;
+        let dst = self.controls.voices_dir.join(&filename);
+        if source_path != dst {
+            std::fs::copy(&source_path, &dst)
+                .map_err(|e| format!("复制音色模型失败: {e}"))?;
+        }
+        // Copy optional sidecar `.json` if present next to source `.onnx`
+        let src_json = source_path.with_extension("json");
+        if src_json.is_file() {
+            let _ = std::fs::copy(&src_json, dst.with_extension("json"));
+        }
+
+        let info = scan_voice_models(&self.controls.voices_dir)
+            .into_iter()
+            .find(|v| v.filename == filename)
+            .ok_or("导入后未能扫描到音色模型")?;
+
+        // Auto-select newly imported voice and apply its default pitch
+        {
+            let mut params = self.controls.vc_params.lock().unwrap();
+            params.selected_voice = Some(info.filename.clone());
+            params.pitch_semitones = info.default_pitch;
+            self.controls.v3_shared.apply_params(&params);
+        }
+        self.reload_ai_engine();
+        Ok(info)
+    }
+
+    pub fn set_vc_params(&self, next: VcRuntimeParams) -> EngineSnapshot {
+        let needs_reload = {
+            let current = self.controls.vc_params.lock().unwrap();
+            current.selected_voice != next.selected_voice
+                || current.quality_preset != next.quality_preset
+        };
+        *self.controls.vc_params.lock().unwrap() = next.clone();
+        self.controls.v3_shared.apply_params(&next);
+        self.controls.dsp_version.fetch_add(1, Ordering::Relaxed);
+        if needs_reload {
+            self.reload_ai_engine()
+        } else {
+            self.snapshot()
+        }
     }
 
     pub fn models_status(&self) -> ModelsStatusSnapshot {
@@ -313,7 +421,7 @@ impl AudioEngineManager {
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
-        let models_ready = check_models_status(&self.controls.models_dir).all_ready;
+        let models_snap = check_models_status(&self.controls.models_dir);
         let profile_ready = self.controls.profile_path.is_file();
         EngineSnapshot {
             enabled: self.controls.enabled.load(Ordering::Relaxed),
@@ -322,10 +430,15 @@ impl AudioEngineManager {
             dsp: self.controls.dsp.lock().unwrap().clone(),
             routing: self.routing.lock().unwrap().clone(),
             gtcrn_enabled: self.controls.v2_shared.is_gtcrn_enabled(),
-            models_ready,
+            models_ready: models_snap.all_ready,
+            v3_models_ready: models_snap.v3_ready,
             profile_ready,
             ai_ready: self.controls.v2_shared.is_ready(),
             vad_active: self.controls.v2_shared.is_vad_active(),
+            vc_params: self.controls.vc_params.lock().unwrap().clone(),
+            vc_ready: self.controls.v3_shared.is_ready(),
+            vc_backend: self.controls.v3_shared.backend().display_label().to_string(),
+            vc_error: self.controls.v3_shared.last_error(),
             backend_name: if cfg!(target_os = "windows") {
                 "WASAPI (Windows 11)".to_string()
             } else {
@@ -336,7 +449,8 @@ impl AudioEngineManager {
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {
-        self.telemetry.load(&self.controls.v2_shared)
+        self.telemetry
+            .load(&self.controls.v2_shared, &self.controls.v3_shared)
     }
 
     pub fn set_enabled(&self, enabled: bool) -> EngineSnapshot {

@@ -604,6 +604,54 @@ body {
   border-radius: 5px;
 }
 
+.vc-quality-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.vc-quality-chip {
+  min-height: 36px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--fill-2);
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 0.75rem;
+  font-weight: 500;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.vc-quality-chip small {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  opacity: 0.78;
+}
+
+.vc-quality-chip[aria-pressed="true"] {
+  background: var(--accent-fill);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.vc-voice-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vc-voice-select {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+
 /* ---------- Collapsible Tuning Drawer ---------- */
 .vc-drawer-trigger {
   width: 100%;

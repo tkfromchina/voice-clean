@@ -20,6 +20,7 @@ pub struct AudioPipeline {
     sample_rate: f32,
     enabled: bool,
     mode: ProcessingMode,
+    vc_with_isolation: bool,
     dsp: DspChain,
     isolation: Box<dyn VoiceIsolationEngine>,
     converter: Box<dyn VoiceConverter>,
@@ -34,12 +35,17 @@ impl AudioPipeline {
             sample_rate,
             enabled: true,
             mode: ProcessingMode::OriginalDsp,
+            vc_with_isolation: true,
             dsp: DspChain::new(sample_rate, dsp_config),
             isolation: Box::new(BypassIsolation),
             converter: Box::new(BypassConverter),
             input_meter: LevelMeter::new(blocks_per_sec),
             output_meter: LevelMeter::new(blocks_per_sec),
         }
+    }
+
+    pub fn set_vc_with_isolation(&mut self, enabled: bool) {
+        self.vc_with_isolation = enabled;
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -97,7 +103,10 @@ impl AudioPipeline {
                     self.isolation.process_in_place(samples);
                 }
                 ProcessingMode::NaturalFemale => {
-                    self.isolation.process_in_place(samples);
+                    // Hard ordering: always filter roommates FIRST, then convert voice
+                    if self.vc_with_isolation {
+                        self.isolation.process_in_place(samples);
+                    }
                     self.converter.process_in_place(samples);
                 }
             }

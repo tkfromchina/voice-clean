@@ -33,6 +33,29 @@ export interface RoutingConfig {
   monitorEnabled: boolean;
 }
 
+export type VcQualityPreset = "low_latency" | "balanced" | "high_fidelity";
+
+export interface VcRuntimeParams {
+  pitchSemitones: number;
+  rmsMix: number;
+  qualityPreset: VcQualityPreset;
+  withIsolation: boolean;
+  selectedVoice: string | null;
+}
+
+export interface VoiceModelInfo {
+  filename: string;
+  displayName: string;
+  path: string;
+  bytes: number;
+  defaultPitch: number;
+  sampleRate: number;
+  hasF0: boolean;
+  featureDim: number;
+  compatible: boolean;
+  error: string | null;
+}
+
 export interface EngineSnapshot {
   enabled: boolean;
   muted: boolean;
@@ -41,9 +64,14 @@ export interface EngineSnapshot {
   routing: RoutingConfig;
   gtcrnEnabled: boolean;
   modelsReady: boolean;
+  v3ModelsReady: boolean;
   profileReady: boolean;
   aiReady: boolean;
   vadActive: boolean;
+  vcParams: VcRuntimeParams;
+  vcReady: boolean;
+  vcBackend: string;
+  vcError: string | null;
   backendName: string;
   statusMessage: string;
 }
@@ -58,6 +86,7 @@ export interface TelemetrySnapshot {
   vadActive: boolean;
   vadSpeechProb: number;
   aiFrameMs: number;
+  vcFrameMs: number;
 }
 
 export interface ModelFileStatus {
@@ -65,6 +94,7 @@ export interface ModelFileStatus {
   name: string;
   filename: string;
   role: string;
+  group: string;
   required: boolean;
   expectedBytes: number;
   actualBytes: number;
@@ -73,13 +103,17 @@ export interface ModelFileStatus {
 
 export interface ModelsStatusSnapshot {
   allReady: boolean;
+  v3Ready: boolean;
   totalBytes: number;
   installedBytes: number;
+  v3TotalBytes: number;
+  v3InstalledBytes: number;
   modelsDir: string;
   models: ModelFileStatus[];
 }
 
 export interface ModelDownloadProgress {
+  group: string;
   phase: "starting" | "downloading" | "verifying" | "done" | "error";
   currentModel: string;
   completedFiles: number;

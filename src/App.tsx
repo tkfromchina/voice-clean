@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownCircleIcon,
   ChevronIcon,
+  FolderIcon,
   HeadphonesIcon,
   MicIcon,
   MicOffIcon,
   PlayIcon,
+  PlusIcon,
   RecordDotIcon,
   RefreshIcon,
   SlidersIcon,
@@ -22,12 +24,16 @@ import {
   fetchModelsStatus,
   fetchRecordingStatus,
   fetchTelemetry,
+  fetchVoiceModels,
   fetchVoiceProfileAudio,
   fetchVoiceProfileInfo,
   isTauriRuntime,
+  openVoicesDirectory,
+  pickAndImportVoiceModel,
   relaunchApp,
   startModelsDownload,
   startProfileRecording,
+  startV3ModelsDownload,
   subscribeModelDownload,
   subscribeTrayEvents,
   updateAutostart,
@@ -37,6 +43,7 @@ import {
   updateGtcrnEnabled,
   updateProcessingMode,
   updateRouting,
+  updateVcParams,
 } from "./tauriBridge";
 import type {
   AudioDevicesSnapshot,
@@ -49,6 +56,9 @@ import type {
   RecordingStatusSnapshot,
   TelemetrySnapshot,
   UpdateState,
+  VcQualityPreset,
+  VcRuntimeParams,
+  VoiceModelInfo,
   VoiceProfileInfo,
 } from "./types";
 
@@ -86,10 +96,13 @@ export const App: React.FC = () => {
     vadActive: false,
     vadSpeechProb: 0,
     aiFrameMs: 0,
+    vcFrameMs: 0,
   });
   const [modelsStatus, setModelsStatus] = useState<ModelsStatusSnapshot | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [voiceModels, setVoiceModels] = useState<VoiceModelInfo[]>([]);
+  const [vcActionError, setVcActionError] = useState<string | null>(null);
   const [profileInfo, setProfileInfo] = useState<VoiceProfileInfo | null>(null);
   const [recording, setRecording] = useState<RecordingStatusSnapshot>({
     state: "idle",
@@ -154,27 +167,30 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshV2Status = useCallback(async () => {
-    const [mStatus, pInfo, eng] = await Promise.all([
+    const [mStatus, pInfo, eng, voices] = await Promise.all([
       fetchModelsStatus(),
       fetchVoiceProfileInfo(),
       fetchEngineState(),
+      fetchVoiceModels(),
     ]);
     setModelsStatus(mStatus);
     setProfileInfo(pInfo);
     setEngine(eng);
+    setVoiceModels(voices);
   }, []);
 
-  // Initial load: dynamic version via getVersion(), engine state, devices, V2 models & profile, autostart
+  // Initial load: dynamic version via getVersion(), engine state, devices, V2/V3 models, voices, profile, autostart
   useEffect(() => {
     let active = true;
     (async () => {
-      const [ver, eng, devs, auto, mStatus, pInfo] = await Promise.all([
+      const [ver, eng, devs, auto, mStatus, pInfo, voices] = await Promise.all([
         fetchAppVersion(),
         fetchEngineState(),
         fetchDevices(),
         fetchAutostart(),
         fetchModelsStatus(),
         fetchVoiceProfileInfo(),
+        fetchVoiceModels(),
       ]);
       if (!active) return;
       setAppVersion(ver);
@@ -183,6 +199,7 @@ export const App: React.FC = () => {
       setAutostart(auto);
       setModelsStatus(mStatus);
       setProfileInfo(pInfo);
+      setVoiceModels(voices);
     })();
     return () => {
       active = false;
@@ -295,14 +312,15 @@ export const App: React.FC = () => {
   const handleDownloadModels = async () => {
     setDownloadError(null);
     setDownloadProgress({
+      group: "v2",
       phase: "starting",
       currentModel: "",
       completedFiles: 0,
-      totalFiles: modelsStatus?.models.length ?? 4,
+      totalFiles: 4,
       downloadedBytes: modelsStatus?.installedBytes ?? 0,
       totalBytes: modelsStatus?.totalBytes ?? 81_822_893,
       percent: 0,
-      message: "正在连接模型源并准备下载...",
+      message: "正在连接模型源并准备下载 V2 隔离模型...",
     });
     try {
       await startModelsDownload();
@@ -310,6 +328,72 @@ export const App: React.FC = () => {
       const reason = err instanceof Error ? err.message : String(err);
       setDownloadError(reason);
       setDownloadProgress(null);
+    }
+  };
+
+  const handleDownloadV3Models = async () => {
+    setDownloadError(null);
+    setVcActionError(null);
+    setDownloadProgress({
+      group: "v3",
+      phase: "starting",
+      currentModel: "",
+      completedFiles: 0,
+      totalFiles: 2,
+      downloadedBytes: modelsStatus?.v3InstalledBytes ?? 0,
+      totalBytes: modelsStatus?.v3TotalBytes ?? 739_431_565,
+      percent: 0,
+      message: "正在连接模型源并准备下载 RVC 基础引擎（ContentVec + RMVPE）...",
+    });
+    try {
+      await startV3ModelsDownload();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setDownloadError(reason);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleVcPatch = async (patch: Partial<VcRuntimeParams>) => {
+    if (!engine) return;
+    setVcActionError(null);
+    const merged: VcRuntimeParams = { ...engine.vcParams, ...patch };
+    setEngine({ ...engine, vcParams: merged });
+    const next = await updateVcParams(merged);
+    setEngine(next);
+  };
+
+  const handleSelectVoice = async (filename: string) => {
+    const selected = filename || null;
+    const matched = voiceModels.find((v) => v.filename === selected);
+    if (matched && !matched.compatible) {
+      setVcActionError(matched.error ?? "该 .onnx 模型与 RVC v2 接口不兼容");
+      return;
+    }
+    await handleVcPatch({
+      selectedVoice: selected,
+      ...(matched ? { pitchSemitones: matched.defaultPitch } : {}),
+    });
+  };
+
+  const handleImportVoice = async () => {
+    setVcActionError(null);
+    try {
+      const imported = await pickAndImportVoiceModel();
+      if (imported) {
+        await refreshV2Status();
+      }
+    } catch (err) {
+      setVcActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleOpenVoicesDir = async () => {
+    setVcActionError(null);
+    try {
+      await openVoicesDirectory();
+    } catch (err) {
+      setVcActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -518,7 +602,6 @@ export const App: React.FC = () => {
               onClick={() => handleModeChange("natural_female")}
             >
               自然女声
-              <span className="vc-mode-tag">V3</span>
             </button>
           </div>
         </section>
@@ -538,8 +621,231 @@ export const App: React.FC = () => {
         )}
         {engine?.mode === "natural_female" && (
           <p className="vc-mode-hint">
-            当前已预留 VoiceConverter 变声槽位，V3 阶段将接入 MeanVC / RVC 实时女声模型。
+            {engine.vcReady
+              ? `自然女声运行中 · ${engine.vcBackend} · 单帧 ${telemetry.vcFrameMs.toFixed(1)} ms${engine.vcParams.withIsolation && engine.aiReady ? " · 已先滤室友" : ""}`
+              : !modelsStatus?.v3Ready
+                ? "RVC 基础引擎（ContentVec + RMVPE）尚未下载，当前保持平滑直通。"
+                : !engine.vcParams.selectedVoice
+                  ? "请导入或选择一个 RVC v2 女声 .onnx 音色模型以开启实时变声。"
+                  : engine.vcError
+                    ? `变声引擎待机：${engine.vcError}`
+                    : "正在后台加载 RVC v2 变声引擎，加载完成前保持平滑直通..."}
           </p>
+        )}
+
+        {/* 2a. V3 Natural Female Voice Conversion Card (shown when natural_female is active) */}
+        {engine?.mode === "natural_female" && (
+          <>
+            <div className="vc-section-header">
+              <span className="vc-section-title">自然女声 · RVC v2 引擎</span>
+              <div className="vc-badges">
+                <span className="vc-pill-vad">{engine.vcBackend}</span>
+                {engine.vcReady && (
+                  <span className="vc-badge">{telemetry.vcFrameMs.toFixed(1)} ms</span>
+                )}
+              </div>
+            </div>
+
+            <section className="vc-card" aria-label="自然女声 RVC 控制面板">
+              {/* Base Engine (ContentVec + RMVPE) Status */}
+              {modelsStatus && !modelsStatus.v3Ready && (
+                <div className="vc-vp-body" style={{ borderBottom: "0.5px solid var(--separator)" }}>
+                  <div className="vc-vp-header">
+                    <div className="vc-row-label">
+                      <span className="vc-row-title">
+                        RVC 基础引擎
+                        <span className="vc-pill-warn">未下载</span>
+                      </span>
+                      <span className="vc-row-sub">
+                        ContentVec 768 + RMVPE 音高提取（共 {formatMb(modelsStatus.v3TotalBytes)}）
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="vc-btn vc-btn--prominent"
+                      disabled={isDownloadingModels}
+                      onClick={() => void handleDownloadV3Models()}
+                    >
+                      <ArrowDownCircleIcon size={14} />
+                      {isDownloadingModels && downloadProgress?.group === "v3"
+                        ? `${Math.round(downloadProgress.percent)}%`
+                        : "一键下载"}
+                    </button>
+                  </div>
+
+                  {isDownloadingModels && downloadProgress?.group === "v3" && (
+                    <>
+                      <div
+                        className="vc-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(downloadProgress.percent)}
+                        aria-label="RVC 基础引擎下载进度"
+                      >
+                        <div
+                          className="vc-progress-fill"
+                          style={{ width: `${Math.min(100, Math.max(2, downloadProgress.percent))}%` }}
+                        />
+                      </div>
+                      <span className="vc-inline-note">{downloadProgress.message}</span>
+                    </>
+                  )}
+
+                  {downloadError && downloadProgress?.group === "v3" && (
+                    <span className="vc-inline-error" role="alert">
+                      下载失败：{downloadError}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Voice Model Selector + Import / Open Folder */}
+              <div className="vc-vp-body">
+                <div className="vc-row-label">
+                  <label htmlFor="vc-voice-select" className="vc-row-title">
+                    女声音色模型（.onnx）
+                    {modelsStatus?.v3Ready && <span className="vc-pill-ok">基础引擎就绪</span>}
+                  </label>
+                  <span className="vc-row-sub">
+                    加载时自动校验 ONNX 张量接口，支持同名 .json 预设升调与采样率
+                  </span>
+                </div>
+
+                <div className="vc-voice-toolbar">
+                  <select
+                    id="vc-voice-select"
+                    className="vc-select vc-voice-select"
+                    value={engine.vcParams.selectedVoice ?? ""}
+                    onChange={(e) => void handleSelectVoice(e.target.value)}
+                  >
+                    <option value="">
+                      {voiceModels.length === 0 ? "暂无音色（请导入 .onnx）" : "未加载（原声直通）"}
+                    </option>
+                    {voiceModels.map((v) => (
+                      <option key={v.filename} value={v.filename}>
+                        {v.displayName} ({Math.round(v.sampleRate / 1000)}kHz{v.compatible ? "" : " · 不兼容"})
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    className="vc-btn vc-btn--tinted"
+                    onClick={() => void handleImportVoice()}
+                    title="导入本地 RVC v2 .onnx 音色模型"
+                  >
+                    <PlusIcon size={13} />
+                    导入 .onnx
+                  </button>
+
+                  <button
+                    type="button"
+                    className="vc-icon-btn"
+                    onClick={() => void handleOpenVoicesDir()}
+                    aria-label="打开音色模型文件夹"
+                    title="打开音色目录"
+                  >
+                    <FolderIcon size={14} />
+                  </button>
+                </div>
+
+                {(vcActionError || engine.vcError) && (
+                  <span className="vc-inline-error" role="alert">
+                    {vcActionError ?? engine.vcError}
+                  </span>
+                )}
+
+                {/* 3 Core Tuning Controls: Pitch, RMS Mix, Quality/Latency Preset */}
+                <div className="vc-slider-group">
+                  <div className="vc-slider-head">
+                    <span>音调偏移（Pitch）</span>
+                    <span className="vc-slider-val">
+                      {engine.vcParams.pitchSemitones > 0
+                        ? `+${engine.vcParams.pitchSemitones}`
+                        : engine.vcParams.pitchSemitones}{" "}
+                      半音
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="vc-range"
+                    min={-12}
+                    max={16}
+                    step={1}
+                    value={engine.vcParams.pitchSemitones}
+                    aria-label="音调偏移半音"
+                    onChange={(e) => void handleVcPatch({ pitchSemitones: Number(e.target.value) })}
+                  />
+                </div>
+
+                <div className="vc-slider-group">
+                  <div className="vc-slider-head">
+                    <span>响度包络融合（RMS Mix）</span>
+                    <span className="vc-slider-val">{engine.vcParams.rmsMix.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="vc-range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={engine.vcParams.rmsMix}
+                    aria-label="响度包络融合"
+                    onChange={(e) => void handleVcPatch({ rmsMix: Number(e.target.value) })}
+                  />
+                </div>
+
+                <div className="vc-slider-group">
+                  <span className="vc-row-title" style={{ marginBottom: 4 }}>
+                    延迟与音质档位
+                  </span>
+                  <div className="vc-quality-grid" role="group" aria-label="延迟与音质档位">
+                    {(
+                      [
+                        ["low_latency", "竞技低延迟", "~100ms"],
+                        ["balanced", "均衡自然", "~160ms"],
+                        ["high_fidelity", "对话高保真", "~240ms"],
+                      ] as Array<[VcQualityPreset, string, string]>
+                    ).map(([key, label, ms]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className="vc-quality-chip"
+                        aria-pressed={engine.vcParams.qualityPreset === key}
+                        onClick={() => void handleVcPatch({ qualityPreset: key })}
+                      >
+                        <span>{label}</span>
+                        <small>{ms}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Roommate Isolation Chaining Switch (Hard ordering: always isolate BEFORE VC) */}
+              <div className="vc-row">
+                <div className="vc-row-label">
+                  <span className="vc-row-title">同时开启滤室友声纹隔离</span>
+                  <span className="vc-row-sub">
+                    {profileInfo?.exists
+                      ? "先过滤室友与底噪，再执行女声变声，避免杂音变电音"
+                      : "需先在下方完成 6 秒个人声纹建档后生效"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={engine.vcParams.withIsolation}
+                  aria-label="同时开启滤室友声纹隔离"
+                  className="vc-switch"
+                  onClick={() =>
+                    void handleVcPatch({ withIsolation: !engine.vcParams.withIsolation })
+                  }
+                />
+              </div>
+            </section>
+          </>
         )}
 
         {/* 2b. V2 Model Download Banner (shown when models are missing & user uses V2 or started download) */}

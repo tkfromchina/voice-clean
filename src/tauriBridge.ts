@@ -13,6 +13,8 @@ import type {
   RecordingStatusSnapshot,
   RoutingConfig,
   TelemetrySnapshot,
+  VcRuntimeParams,
+  VoiceModelInfo,
   VoiceProfileInfo,
 } from "./types";
 
@@ -45,9 +47,20 @@ let mockState: EngineSnapshot = {
   },
   gtcrnEnabled: true,
   modelsReady: false,
+  v3ModelsReady: false,
   profileReady: false,
   aiReady: false,
   vadActive: false,
+  vcParams: {
+    pitchSemitones: 12,
+    rmsMix: 0.25,
+    qualityPreset: "balanced",
+    withIsolation: true,
+    selectedVoice: null,
+  },
+  vcReady: false,
+  vcBackend: "CPU",
+  vcError: null,
   backendName: "Browser Preview",
   statusMessage: "预览模式（未连接桌面音频后端）",
 };
@@ -91,6 +104,7 @@ export async function fetchTelemetry(): Promise<TelemetrySnapshot> {
       vadActive: false,
       vadSpeechProb: 0.0,
       aiFrameMs: 0.0,
+      vcFrameMs: 0.0,
     };
   }
   return invoke<TelemetrySnapshot>("get_telemetry");
@@ -148,14 +162,19 @@ export async function fetchModelsStatus(): Promise<ModelsStatusSnapshot> {
   if (!isTauriRuntime()) {
     return {
       allReady: false,
+      v3Ready: false,
       totalBytes: 81_822_893,
       installedBytes: 0,
+      v3TotalBytes: 739_431_565,
+      v3InstalledBytes: 0,
       modelsDir: "~/AppData/VoiceClean/models",
       models: [
-        { id: "silero_vad", name: "Silero VAD v5", filename: "silero_vad.onnx", role: "vad", required: true, expectedBytes: 2204103, actualBytes: 0, installed: false },
-        { id: "gtcrn_simple", name: "GTCRN Streaming Denoiser", filename: "gtcrn_simple.onnx", role: "denoise", required: true, expectedBytes: 535190, actualBytes: 0, installed: false },
-        { id: "voxlock_enroll", name: "VoxLock Speaker Encoder", filename: "enroll.onnx", role: "enroll", required: true, expectedBytes: 12475387, actualBytes: 0, installed: false },
-        { id: "voxlock_chunk_int8", name: "VoxLock Streaming Extractor (INT8)", filename: "chunk_int8.onnx", role: "extract", required: true, expectedBytes: 66608213, actualBytes: 0, installed: false },
+        { id: "silero_vad", name: "Silero VAD v5", filename: "silero_vad.onnx", role: "vad", group: "v2", required: true, expectedBytes: 2204103, actualBytes: 0, installed: false },
+        { id: "gtcrn_simple", name: "GTCRN Streaming Denoiser", filename: "gtcrn_simple.onnx", role: "denoise", group: "v2", required: true, expectedBytes: 535190, actualBytes: 0, installed: false },
+        { id: "voxlock_enroll", name: "VoxLock Speaker Encoder", filename: "enroll.onnx", role: "enroll", group: "v2", required: true, expectedBytes: 12475387, actualBytes: 0, installed: false },
+        { id: "voxlock_chunk_int8", name: "VoxLock Streaming Extractor (INT8)", filename: "chunk_int8.onnx", role: "extract", group: "v2", required: true, expectedBytes: 66608213, actualBytes: 0, installed: false },
+        { id: "rvc_contentvec", name: "ContentVec 768 Feature Extractor", filename: "contentvec_768.onnx", role: "vc_feature", group: "v3", required: false, expectedBytes: 377743122, actualBytes: 0, installed: false },
+        { id: "rvc_rmvpe", name: "RMVPE Pitch Extractor", filename: "rmvpe.onnx", role: "vc_pitch", group: "v3", required: false, expectedBytes: 361688443, actualBytes: 0, installed: false },
       ],
     };
   }
@@ -164,9 +183,45 @@ export async function fetchModelsStatus(): Promise<ModelsStatusSnapshot> {
 
 export async function startModelsDownload(): Promise<ModelsStatusSnapshot> {
   if (!isTauriRuntime()) {
-    throw new Error("当前为浏览器预览环境，请在桌面端下载 AI 模型");
+    throw new Error("当前为浏览器预览环境，请在桌面端下载 V2 AI 模型");
   }
   return invoke<ModelsStatusSnapshot>("download_models");
+}
+
+export async function startV3ModelsDownload(): Promise<ModelsStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在桌面端下载 V3 RVC 基础引擎");
+  }
+  return invoke<ModelsStatusSnapshot>("download_v3_models");
+}
+
+export async function fetchVoiceModels(): Promise<VoiceModelInfo[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<VoiceModelInfo[]>("list_voice_models");
+}
+
+export async function pickAndImportVoiceModel(): Promise<VoiceModelInfo | null> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在桌面端导入本地 .onnx 音色模型");
+  }
+  return invoke<VoiceModelInfo | null>("pick_and_import_voice_model");
+}
+
+export async function openVoicesDirectory(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，无法打开本地目录");
+  }
+  await invoke<void>("open_voices_dir");
+}
+
+export async function updateVcParams(params: VcRuntimeParams): Promise<EngineSnapshot> {
+  if (!isTauriRuntime()) {
+    mockState = { ...mockState, vcParams: params };
+    return mockState;
+  }
+  return invoke<EngineSnapshot>("set_vc_params", { params });
 }
 
 export async function subscribeModelDownload(

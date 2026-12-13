@@ -4,6 +4,8 @@ pub mod manifest;
 pub mod pipeline;
 pub mod profile;
 pub mod vad;
+pub mod vc_rvc;
+pub mod vc_zeroshot;
 pub mod voxlock;
 
 pub use bypass::{BypassConverter, BypassIsolation};
@@ -17,6 +19,13 @@ pub use profile::{
     resample_to_16k, save_voice_profile_wav, VoiceProfileInfo, PROFILE_DURATION_SECS,
     PROFILE_SAMPLES, PROFILE_SAMPLE_RATE, RECORDING_DURATION_SECS, VOICE_PROFILE_FILENAME,
 };
+pub use vc_rvc::{
+    apply_rms_mix, f0_post, inspect_rvc_voice_model, open_vc_session, rmvpe_decode,
+    scan_voice_models, validate_rvc_contract, ExecutionBackend, RealtimeRvcConverter, RvcConfig,
+    RvcStreamProcessor, RvcVoiceContract, SolaStitcher, V3SharedState, VcQualityPreset,
+    VcRuntimeParams, VoiceModelInfo, VoiceSidecarMeta,
+};
+pub use vc_zeroshot::{ZeroShotConfig, ZeroShotConverter};
 
 use serde::{Deserialize, Serialize};
 

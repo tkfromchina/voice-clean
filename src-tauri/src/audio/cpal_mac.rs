@@ -1,5 +1,5 @@
 use super::{AtomicTelemetry, AudioDeviceInfo, AudioDevicesSnapshot, RoutingConfig, SharedControls};
-use audio_core::ai::RealtimeVoiceIsolator;
+use audio_core::ai::{RealtimeRvcConverter, RealtimeVoiceIsolator};
 use audio_core::drift::create_drift_channel;
 use audio_core::dsp::DspConfig;
 use audio_core::AudioPipeline;
@@ -63,6 +63,17 @@ impl CpalBackend {
             controls_in.v2_shared.clone(),
         );
         pipeline.set_isolation_engine(Box::new(isolator));
+
+        let (voice_path, voice_sr) = controls_in.resolved_voice_selection();
+        let converter = RealtimeRvcConverter::spawn(
+            sample_rate as u32,
+            &controls_in.models_dir,
+            voice_path,
+            voice_sr,
+            controls_in.v3_shared.clone(),
+        );
+        pipeline.set_voice_converter(Box::new(converter));
+        pipeline.set_vc_with_isolation(controls_in.v3_shared.with_isolation());
 
         let mut last_dsp_ver = controls_in.dsp_version.load(Ordering::Relaxed);
         let mut mono_buf = vec![0.0f32; 4096];
@@ -227,6 +238,7 @@ fn run_pipeline_block(
     }
 
     pipeline.set_enabled(controls.enabled.load(Ordering::Relaxed));
+    pipeline.set_vc_with_isolation(controls.v3_shared.with_isolation());
     if controls.muted.load(Ordering::Relaxed) {
         samples.fill(0.0);
     }

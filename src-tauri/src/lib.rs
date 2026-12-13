@@ -6,7 +6,9 @@ use audio::{
     AudioDevicesSnapshot, AudioEngineManager, EngineSnapshot, RecordingStatusSnapshot,
     RoutingConfig, TelemetrySnapshot,
 };
-use audio_core::ai::{ModelsStatusSnapshot, ProcessingMode, VoiceProfileInfo};
+use audio_core::ai::{
+    ModelsStatusSnapshot, ProcessingMode, VcRuntimeParams, VoiceModelInfo, VoiceProfileInfo,
+};
 use audio_core::dsp::DspConfig;
 use base64::Engine as _;
 use models::ModelDownloader;
@@ -72,11 +74,81 @@ fn download_models(
 ) -> Result<ModelsStatusSnapshot, String> {
     let models_dir = engine.models_dir();
     let app_for_reload = app.clone();
-    downloader.download_missing_models(app, models_dir, move || {
+    downloader.download_missing_models(app, models_dir, "v2".into(), move || {
         let eng = app_for_reload.state::<AudioEngineManager>();
         let snap = eng.reload_ai_engine();
         let _ = app_for_reload.emit("engine-state-changed", snap);
     })
+}
+
+#[tauri::command]
+fn download_v3_models(
+    app: AppHandle,
+    engine: State<'_, AudioEngineManager>,
+    downloader: State<'_, ModelDownloader>,
+) -> Result<ModelsStatusSnapshot, String> {
+    let models_dir = engine.models_dir();
+    let app_for_reload = app.clone();
+    downloader.download_missing_models(app, models_dir, "v3".into(), move || {
+        let eng = app_for_reload.state::<AudioEngineManager>();
+        let snap = eng.reload_ai_engine();
+        let _ = app_for_reload.emit("engine-state-changed", snap);
+    })
+}
+
+#[tauri::command]
+fn list_voice_models(engine: State<'_, AudioEngineManager>) -> Vec<VoiceModelInfo> {
+    engine.list_voice_models()
+}
+
+#[tauri::command]
+fn pick_and_import_voice_model(
+    engine: State<'_, AudioEngineManager>,
+) -> Result<Option<VoiceModelInfo>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择 RVC v2 音色模型 (.onnx)")
+        .add_filter("ONNX Voice Model", &["onnx"])
+        .pick_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    engine.import_voice_model(path).map(Some)
+}
+
+#[tauri::command]
+fn open_voices_dir(engine: State<'_, AudioEngineManager>) -> Result<(), String> {
+    let dir = engine.voices_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建音色目录: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_vc_params(
+    params: VcRuntimeParams,
+    engine: State<'_, AudioEngineManager>,
+) -> EngineSnapshot {
+    engine.set_vc_params(params)
 }
 
 #[tauri::command]
@@ -185,6 +257,11 @@ pub fn run() {
             set_routing,
             get_models_status,
             download_models,
+            download_v3_models,
+            list_voice_models,
+            pick_and_import_voice_model,
+            open_voices_dir,
+            set_vc_params,
             get_voice_profile_info,
             start_profile_recording,
             cancel_profile_recording,

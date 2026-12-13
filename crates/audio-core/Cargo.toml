@@ -8,10 +8,15 @@ description = "Pure-Rust real-time DSP, clock drift compensation, and AI trait p
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 hound = "3.5"
-ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "copy-dylibs"] }
 realfft = "3.4"
 rtrb = "0.3"
 rubato = "0.16"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "directml"] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "copy-dylibs"] }

@@ -1,6 +1,6 @@
 use audio_core::ai::{
-    save_voice_profile_wav, ProcessingMode, V2Config, V2Processor, PROFILE_SAMPLES,
-    PROFILE_SAMPLE_RATE,
+    save_voice_profile_wav, ProcessingMode, RvcConfig, RvcStreamProcessor, V2Config, V2Processor,
+    VcQualityPreset, PROFILE_SAMPLES, PROFILE_SAMPLE_RATE,
 };
 use audio_core::dsp::{DspChain, DspConfig, EqPreset, HardLimiter};
 use audio_core::AudioPipeline;
@@ -13,6 +13,15 @@ use std::time::Instant;
 enum ModeArg {
     Dsp,
     Full,
+    Vc,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QualityArg {
+    LowLatency,
+    Balanced,
+    HighFidelity,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -40,11 +49,31 @@ struct Cli {
     #[arg(long)]
     output: Option<PathBuf>,
 
-    /// 3-second voice profile WAV for V2 full mode
+    /// 3-second voice profile WAV for V2 full / all mode
     #[arg(long)]
     profile: Option<PathBuf>,
 
-    /// Directory containing ONNX models (silero_vad.onnx, gtcrn_simple.onnx, enroll.onnx, chunk_int8.onnx)
+    /// RVC v2 voice generator `.onnx` path for V3 vc / all mode
+    #[arg(long)]
+    voice: Option<PathBuf>,
+
+    /// Voice model output sample rate (32000 / 40000 / 48000)
+    #[arg(long, default_value_t = 40000)]
+    voice_sr: u32,
+
+    /// Pitch shift in semitones (-12..=16, default +12 for male->female)
+    #[arg(long, default_value_t = 12.0)]
+    pitch: f32,
+
+    /// RMS loudness envelope mix (0.0..=1.0, default 0.25)
+    #[arg(long, default_value_t = 0.25)]
+    rms_mix: f32,
+
+    /// V3 latency/quality preset
+    #[arg(long, value_enum, default_value = "balanced")]
+    quality: QualityArg,
+
+    /// Directory containing ONNX models (silero_vad.onnx, gtcrn_simple.onnx, enroll.onnx, chunk_int8.onnx, contentvec_768.onnx, rmvpe.onnx)
     #[arg(long, default_value = "models")]
     models_dir: PathBuf,
 
@@ -268,6 +297,102 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "V2 Full (DSP -> 16kHz Silero VAD -> {}VoxLock -> {}Hz)",
                 if v2_cfg.gtcrn_enabled { "GTCRN -> " } else { "" },
                 sample_rate
+            );
+            (out_samples, frames, start.elapsed(), desc)
+        }
+        ModeArg::Vc | ModeArg::All => {
+            let voice_path = cli
+                .voice
+                .ok_or("V3 vc/all mode requires --voice <voice.onnx>")?;
+            let quality = match cli.quality {
+                QualityArg::LowLatency => VcQualityPreset::LowLatency,
+                QualityArg::Balanced => VcQualityPreset::Balanced,
+                QualityArg::HighFidelity => VcQualityPreset::HighFidelity,
+            };
+
+            let mut v2 = if matches!(cli.mode, ModeArg::All) {
+                let profile_path = cli
+                    .profile
+                    .ok_or("Mode `all` requires --profile <3s.wav> alongside --voice <voice.onnx>")?;
+                let mut v2_cfg = V2Config::new(sample_rate, cli.models_dir.clone(), profile_path);
+                v2_cfg.gtcrn_enabled = !cli.no_gtcrn;
+                v2_cfg.voxlock_threads = cli.threads.clamp(1, 2);
+                Some(
+                    V2Processor::from_config(&v2_cfg)
+                        .map_err(|e| format!("Failed to initialize V2 AI pipeline: {e}"))?,
+                )
+            } else {
+                None
+            };
+
+            let rvc_cfg = RvcConfig {
+                input_sample_rate: sample_rate,
+                voice_sample_rate: cli.voice_sr,
+                models_dir: cli.models_dir.clone(),
+                voice_model_path: voice_path,
+                pitch_semitones: cli.pitch,
+                rms_mix: cli.rms_mix,
+                quality_preset: quality,
+                vad_threshold: 0.45,
+            };
+            let mut rvc = RvcStreamProcessor::from_config(&rvc_cfg)
+                .map_err(|e| format!("Failed to initialize V3 RVC pipeline: {e}"))?;
+            let backend_label = rvc.backend().display_label();
+
+            let mut dsp = DspChain::new(sample_rate as f32, cfg);
+            let mut post_limiter =
+                HardLimiter::new(sample_rate as f32, HardLimiter::DEFAULT_CEILING_DB);
+
+            let mut mid_v2 = Vec::with_capacity(frame_size * 4);
+            let mut out_samples = Vec::with_capacity(samples.len() + sample_rate as usize);
+            let mut frames = 0usize;
+            let start = Instant::now();
+
+            for chunk in samples.chunks_mut(frame_size) {
+                dsp.process_block(chunk);
+                if let Some(ref mut v2_proc) = v2 {
+                    mid_v2.clear();
+                    v2_proc
+                        .process_chunk(chunk, &mut mid_v2)
+                        .map_err(|e| format!("V2 processing error: {e}"))?;
+                    if !mid_v2.is_empty() {
+                        rvc.process_chunk(&mid_v2, &mut out_samples)
+                            .map_err(|e| format!("V3 VC processing error: {e}"))?;
+                    }
+                } else {
+                    rvc.process_chunk(chunk, &mut out_samples)
+                        .map_err(|e| format!("V3 VC processing error: {e}"))?;
+                }
+                frames += 1;
+            }
+            if let Some(ref mut v2_proc) = v2 {
+                mid_v2.clear();
+                v2_proc
+                    .flush_offline(&mut mid_v2)
+                    .map_err(|e| format!("V2 flush error: {e}"))?;
+                if !mid_v2.is_empty() {
+                    rvc.process_chunk(&mid_v2, &mut out_samples)
+                        .map_err(|e| format!("V3 VC flush error: {e}"))?;
+                }
+            }
+            rvc.flush_offline(&mut out_samples)
+                .map_err(|e| format!("V3 VC tail flush error: {e}"))?;
+            out_samples.truncate(samples.len());
+            for s in &mut out_samples {
+                *s = post_limiter.process_sample(*s);
+            }
+
+            let desc = format!(
+                "{} (Backend: {}, Pitch: {:+.1}, RMS Mix: {:.2}, VAD Skipped: {})",
+                if matches!(cli.mode, ModeArg::All) {
+                    "V3 All (DSP -> VoxLock -> RVC + SOLA)"
+                } else {
+                    "V3 VC (DSP -> VAD -> RVC + SOLA)"
+                },
+                backend_label,
+                cli.pitch,
+                cli.rms_mix,
+                rvc.skipped_silent_blocks
             );
             (out_samples, frames, start.elapsed(), desc)
         }

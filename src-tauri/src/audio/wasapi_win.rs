@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use super::{AtomicTelemetry, AudioDeviceInfo, AudioDevicesSnapshot, RoutingConfig, SharedControls};
-use audio_core::ai::RealtimeVoiceIsolator;
+use audio_core::ai::{RealtimeRvcConverter, RealtimeVoiceIsolator};
 use audio_core::drift::create_drift_channel;
 use audio_core::AudioPipeline;
 use rtrb::Producer;
@@ -199,6 +199,17 @@ fn run_wasapi_session(
             controls.v2_shared.clone(),
         );
         pipeline.set_isolation_engine(Box::new(isolator));
+
+        let (voice_path, voice_sr) = controls.resolved_voice_selection();
+        let converter = RealtimeRvcConverter::spawn(
+            sample_rate as u32,
+            &controls.models_dir,
+            voice_path,
+            voice_sr,
+            controls.v3_shared.clone(),
+        );
+        pipeline.set_voice_converter(Box::new(converter));
+        pipeline.set_vc_with_isolation(controls.v3_shared.with_isolation());
         let mut last_dsp_ver = controls.dsp_version.load(Ordering::Relaxed);
         let (mut drift_tx, mut drift_rx) = create_drift_channel(8192, (sample_rate * 0.02) as usize);
         let mut mono_in = vec![0.0f32; 4096];
@@ -260,6 +271,7 @@ fn run_wasapi_session(
                     }
                 }
                 pipeline.set_enabled(controls.enabled.load(Ordering::Relaxed));
+                pipeline.set_vc_with_isolation(controls.v3_shared.with_isolation());
                 if controls.muted.load(Ordering::Relaxed) {
                     mono_in[..frames].fill(0.0);
                 }

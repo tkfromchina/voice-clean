@@ -1,11 +1,12 @@
 {
-  "version": 2,
+  "version": 3,
   "models": [
     {
       "id": "silero_vad",
       "name": "Silero VAD v5",
       "filename": "silero_vad.onnx",
       "role": "vad",
+      "group": "v2",
       "required": true,
       "url": "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx",
       "bytes": 2204103,
@@ -16,6 +17,7 @@
       "name": "GTCRN Streaming Denoiser",
       "filename": "gtcrn_simple.onnx",
       "role": "denoise",
+      "group": "v2",
       "required": true,
       "url": "https://raw.githubusercontent.com/Xiaobin-Rong/gtcrn/main/stream/onnx_models/gtcrn_simple.onnx",
       "bytes": 535190,
@@ -26,6 +28,7 @@
       "name": "VoxLock Speaker Encoder",
       "filename": "enroll.onnx",
       "role": "enroll",
+      "group": "v2",
       "required": true,
       "url": "https://huggingface.co/arbazsiddiqui/voxlock/resolve/a50f4e1d109301d4b6f61dec57ebb1a61e7d8f03/onnx/enroll.onnx",
       "bytes": 12475387,
@@ -36,10 +39,33 @@
       "name": "VoxLock Streaming Extractor (INT8)",
       "filename": "chunk_int8.onnx",
       "role": "extract",
+      "group": "v2",
       "required": true,
       "url": "https://huggingface.co/arbazsiddiqui/voxlock/resolve/a50f4e1d109301d4b6f61dec57ebb1a61e7d8f03/onnx/chunk_int8.onnx",
       "bytes": 66608213,
       "sha256": "f0d2b0aaf95affe8894ea008d0105be4f5f5354f7244835534c31b1a7dd4699a"
+    },
+    {
+      "id": "rvc_contentvec",
+      "name": "ContentVec 768 Feature Extractor",
+      "filename": "contentvec_768.onnx",
+      "role": "vc_feature",
+      "group": "v3",
+      "required": false,
+      "url": "https://huggingface.co/Yasuo414/ContentVec-ONNX/resolve/main/contentvec_756.onnx",
+      "bytes": 377743122,
+      "sha256": "ccb69c20f26235b3833dd340138553b18d70b569f1f7b650fcd2114abd2859e7"
+    },
+    {
+      "id": "rvc_rmvpe",
+      "name": "RMVPE Pitch Extractor",
+      "filename": "rmvpe.onnx",
+      "role": "vc_pitch",
+      "group": "v3",
+      "required": false,
+      "url": "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx",
+      "bytes": 361688443,
+      "sha256": "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd"
     }
   ]
 }

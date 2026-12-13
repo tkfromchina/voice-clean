@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter};
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDownloadProgress {
+    pub group: String, // "v2" | "v3"
     pub phase: String, // "starting" | "downloading" | "verifying" | "done" | "error"
     pub current_model: String,
     pub completed_files: usize,
@@ -40,6 +41,7 @@ impl ModelDownloader {
         &self,
         app: AppHandle,
         models_dir: PathBuf,
+        group: String,
         on_finished: impl FnOnce() + Send + 'static,
     ) -> Result<ModelsStatusSnapshot, String> {
         if self
@@ -52,27 +54,45 @@ impl ModelDownloader {
 
         let flag = self.in_progress.clone();
         let dir_clone = models_dir.clone();
+        let group_clone = group.clone();
 
         std::thread::Builder::new()
             .name("voiceclean-model-dl".into())
             .spawn(move || {
-                let result = run_download_loop(&app, &dir_clone);
+                let result = run_download_loop(&app, &dir_clone, &group_clone);
                 flag.store(false, Ordering::SeqCst);
                 match result {
                     Ok(()) => {
                         on_finished();
                         let snap = check_models_status(&dir_clone);
+                        let (total_b, done_msg) = if group_clone == "v3" {
+                            (
+                                snap.v3_total_bytes,
+                                "V3 RVC 基础引擎（ContentVec + RMVPE）已就绪并通过 SHA256 校验",
+                            )
+                        } else {
+                            (
+                                snap.total_bytes,
+                                "全部 V2 AI 模型已就绪并通过 SHA256 校验",
+                            )
+                        };
+                        let count = snap
+                            .models
+                            .iter()
+                            .filter(|m| m.group == group_clone)
+                            .count();
                         let _ = app.emit(
                             "model-download-progress",
                             ModelDownloadProgress {
+                                group: group_clone,
                                 phase: "done".into(),
                                 current_model: String::new(),
-                                completed_files: snap.models.len(),
-                                total_files: snap.models.len(),
-                                downloaded_bytes: snap.total_bytes,
-                                total_bytes: snap.total_bytes,
+                                completed_files: count,
+                                total_files: count,
+                                downloaded_bytes: total_b,
+                                total_bytes: total_b,
                                 percent: 100.0,
-                                message: "全部 V2 AI 模型已就绪并通过 SHA256 校验".into(),
+                                message: done_msg.into(),
                             },
                         );
                     }
@@ -80,6 +100,7 @@ impl ModelDownloader {
                         let _ = app.emit(
                             "model-download-progress",
                             ModelDownloadProgress {
+                                group: group_clone,
                                 phase: "error".into(),
                                 current_model: String::new(),
                                 completed_files: 0,
@@ -102,18 +123,23 @@ impl ModelDownloader {
     }
 }
 
-fn run_download_loop(app: &AppHandle, models_dir: &PathBuf) -> Result<(), String> {
+fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Result<(), String> {
     std::fs::create_dir_all(models_dir)
         .map_err(|e| format!("无法创建模型目录 {}: {e}", models_dir.display()))?;
 
     let manifest = load_manifest_from_dir_or_embedded(models_dir);
-    let total_bytes: u64 = manifest.models.iter().map(|m| m.bytes).sum();
-    let total_files = manifest.models.len();
+    let targets: Vec<_> = manifest
+        .models
+        .into_iter()
+        .filter(|m| m.group == group)
+        .collect();
+    let total_bytes: u64 = targets.iter().map(|m| m.bytes).sum();
+    let total_files = targets.len();
 
     let mut base_downloaded = 0u64;
     let mut completed_files = 0usize;
 
-    for entry in &manifest.models {
+    for entry in &targets {
         let target_path = models_dir.join(&entry.filename);
         if let Ok(meta) = std::fs::metadata(&target_path) {
             if meta.is_file() && meta.len() == entry.bytes {
@@ -128,6 +154,7 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf) -> Result<(), String
         let _ = app.emit(
             "model-download-progress",
             ModelDownloadProgress {
+                group: group.to_string(),
                 phase: "downloading".into(),
                 current_model: entry.name.clone(),
                 completed_files,
@@ -165,13 +192,14 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf) -> Result<(), String
                 .map_err(|e| format!("写入 {} 失败: {e}", tmp_path.display()))?;
             file_downloaded += n as u64;
 
-            if file_downloaded - last_emit_bytes >= 256 * 1024 {
+            if file_downloaded - last_emit_bytes >= 512 * 1024 {
                 last_emit_bytes = file_downloaded;
                 let agg = base_downloaded + file_downloaded;
                 let pct = (agg as f32 / total_bytes.max(1) as f32 * 100.0).min(99.0);
                 let _ = app.emit(
                     "model-download-progress",
                     ModelDownloadProgress {
+                        group: group.to_string(),
                         phase: "downloading".into(),
                         current_model: entry.name.clone(),
                         completed_files,
@@ -197,6 +225,7 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf) -> Result<(), String
         let _ = app.emit(
             "model-download-progress",
             ModelDownloadProgress {
+                group: group.to_string(),
                 phase: "verifying".into(),
                 current_model: entry.name.clone(),
                 completed_files,
