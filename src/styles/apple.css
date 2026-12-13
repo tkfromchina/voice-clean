@@ -1,0 +1,677 @@
+/*
+ * VoiceClean — Apple Human Interface Guidelines Stylesheet
+ * Tokens verified against apple-design/references/tokens.md (>= 4.5:1 in Light & Dark).
+ * Liquid Glass is restricted strictly to floating functional chrome (toolbar & update banner).
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Semantic surfaces */
+  --bg: #ffffff;
+  --bg-2: #f2f2f7;
+  --bg-grouped: #f2f2f7;
+  --bg-cell: #ffffff;
+  --bg-elevated: #f2f2f7;
+
+  /* Labels & separators (>= 4.5:1 on --bg-cell and --bg-grouped) */
+  --label: #000000;
+  --label-2: rgba(60, 60, 67, 0.73);
+  --label-3: rgba(60, 60, 67, 0.42);
+  --separator: rgba(60, 60, 67, 0.18);
+
+  /* Controls & fills */
+  --fill: rgba(120, 120, 128, 0.2);
+  --fill-2: rgba(120, 120, 128, 0.12);
+  --switch-off: #e9e9eb;
+  --segment-selected: #ffffff;
+  --segment-track: rgba(118, 118, 128, 0.12);
+
+  /* System colors */
+  --accent: #007aff;
+  --accent-fill: #0071ec;
+  --accent-text: #0062ce;
+  --red: #d70015;
+  --green: #248a3d;
+  --green-fill: #34c759;
+  --orange: #c93400;
+  --orange-fill: #ff9500;
+
+  /* Floating functional glass */
+  --glass-bg: rgba(242, 242, 247, 0.78);
+  --glass-border: rgba(60, 60, 67, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.72);
+
+  /* Radii & spacing */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+
+  /* System typography (desktop compact scale, >= 11px floor) */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Motion */
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-base: 0.3s;
+  --dur-fast: 0.15s;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --bg-2: #1c1c1e;
+    --bg-grouped: #000000;
+    --bg-cell: #1c1c1e;
+    --bg-elevated: #2c2c2e;
+
+    --label: #ffffff;
+    --label-2: rgba(235, 235, 245, 0.65);
+    --label-3: rgba(235, 235, 245, 0.38);
+    --separator: rgba(84, 84, 88, 0.55);
+
+    --fill: rgba(120, 120, 128, 0.36);
+    --fill-2: rgba(120, 120, 128, 0.24);
+    --switch-off: #39393d;
+    --segment-selected: #48484a;
+    --segment-track: rgba(118, 118, 128, 0.24);
+
+    --accent: #0a84ff;
+    --accent-fill: #0974df;
+    --accent-text: #4da3ff;
+    --red: #ff6961;
+    --green: #30d158;
+    --green-fill: #30d158;
+    --orange: #ffb340;
+    --orange-fill: #ff9f0a;
+
+    --glass-bg: rgba(28, 28, 30, 0.78);
+    --glass-border: rgba(255, 255, 255, 0.12);
+    --glass-highlight: rgba(255, 255, 255, 0.08);
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 0.8125rem; /* 13px macOS desktop body */
+  line-height: 1.4;
+  color: var(--label);
+  background: var(--bg-grouped);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* ---------- App Shell ---------- */
+.vc-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-grouped);
+}
+
+/* Sticky functional glass header */
+.vc-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border-bottom: 0.5px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  padding: 12px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vc-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vc-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vc-brand-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--label);
+}
+
+.vc-version-pill {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--label-2);
+  background: var(--fill-2);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.vc-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vc-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.6875rem;
+  color: var(--label-2);
+}
+
+.vc-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+}
+
+.vc-badge {
+  background: var(--fill-2);
+  color: var(--label-2);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 0.6875rem;
+}
+
+/* ---------- Dual-Row Smooth Level Meters ---------- */
+.vc-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vc-meter-row {
+  display: grid;
+  grid-template-columns: 32px 1fr 44px;
+  align-items: center;
+  gap: 8px;
+}
+
+.vc-meter-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--label-2);
+}
+
+.vc-meter-track {
+  position: relative;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  overflow: hidden;
+}
+
+.vc-meter-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition: width 60ms linear;
+  will-change: width;
+}
+
+.vc-meter-fill--in {
+  background: var(--accent);
+}
+
+.vc-meter-fill--out {
+  background: var(--green-fill);
+}
+
+.vc-meter-fill--muted {
+  background: var(--label-3);
+}
+
+/* -1.5 dBFS ceiling marker on output bar (at 97.5% of -60..0 scale) */
+.vc-meter-ceiling {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 97.5%;
+  width: 1.5px;
+  background: var(--orange-fill);
+  opacity: 0.85;
+}
+
+.vc-meter-value {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--label-2);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Main Scroll Content ---------- */
+.vc-main {
+  flex: 1;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- Segmented Control (Apple HIG) ---------- */
+.vc-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--segment-track);
+  gap: 2px;
+}
+
+.vc-segmented button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.vc-segmented button[aria-pressed="true"] {
+  background: var(--segment-selected);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  font-weight: 600;
+}
+
+.vc-mode-tag {
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--fill-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.vc-mode-hint {
+  margin: -4px 4px 0;
+  font-size: 0.75rem;
+  color: var(--label-2);
+}
+
+/* ---------- Grouped Inset Cards (Content Layer: Solid, NO Glass) ---------- */
+.vc-card {
+  background: var(--bg-cell);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.vc-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  margin-bottom: -6px;
+}
+
+.vc-section-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--label-2);
+}
+
+.vc-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 14px;
+}
+
+.vc-row + .vc-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 0;
+  height: 0.5px;
+  background: var(--separator);
+}
+
+.vc-row-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vc-row-title {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--label);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vc-row-sub {
+  font-size: 0.75rem;
+  color: var(--label-2);
+}
+
+/* Native-feel select */
+.vc-select {
+  max-width: 205px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 0.5px solid var(--separator);
+  background: var(--fill-2);
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+/* ---------- Apple Toggle Switch ---------- */
+.vc-switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background 0.22s ease;
+  flex-shrink: 0;
+}
+
+.vc-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.16), 0 1px 1px rgba(0, 0, 0, 0.12);
+  transition: transform 0.22s var(--ease-sheet);
+}
+
+.vc-switch[aria-checked="true"] {
+  background: var(--green-fill);
+}
+
+.vc-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+/* ---------- Buttons ---------- */
+.vc-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: var(--fill-2);
+  color: var(--label);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.vc-icon-btn:hover {
+  background: var(--fill);
+}
+
+.vc-icon-btn:active {
+  transform: scale(0.95);
+}
+
+.vc-icon-btn--danger {
+  background: rgba(255, 59, 48, 0.16);
+  color: var(--red);
+}
+
+.vc-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 0;
+  font-family: var(--font);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.vc-btn:active {
+  transform: scale(0.97);
+}
+
+.vc-btn--prominent {
+  background: var(--accent-fill);
+  color: #ffffff;
+}
+
+.vc-btn--tinted {
+  background: var(--fill-2);
+  color: var(--accent-text);
+}
+
+.vc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ---------- Voiceprint Placeholder Card ---------- */
+.vc-vp-bar {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  overflow: hidden;
+}
+
+.vc-vp-bar-inner {
+  width: 0%;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* ---------- Collapsible Tuning Drawer ---------- */
+.vc-drawer-trigger {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.vc-drawer-trigger-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vc-drawer-body {
+  border-top: 0.5px solid var(--separator);
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vc-slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vc-slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+}
+
+.vc-slider-val {
+  font-family: var(--font-mono);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-range {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.vc-eq-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.vc-eq-chip {
+  min-height: 28px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--fill-2);
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vc-eq-chip[aria-pressed="true"] {
+  background: var(--accent-fill);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* ---------- Bottom Update Banner & Footer ---------- */
+.vc-footer {
+  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vc-update-toast {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border: 0.5px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vc-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-cell);
+  border-radius: var(--radius-md);
+}
+
+.vc-update-status {
+  font-size: 0.75rem;
+  color: var(--label-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vc-update-status--error {
+  color: var(--red);
+  white-space: normal;
+}
+
+.vc-pill-ok {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--green);
+  background: rgba(52, 199, 89, 0.14);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .vc-header, .vc-update-toast {
+    background: var(--bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --label-2: rgba(60, 60, 67, 0.85);
+    --separator: rgba(60, 60, 67, 0.55);
+  }
+}

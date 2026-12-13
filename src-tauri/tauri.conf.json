@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VoiceClean",
+  "version": "0.1.0",
+  "identifier": "com.tkfromchina.voiceclean",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "VoiceClean",
+        "width": 420,
+        "height": 640,
+        "minWidth": 380,
+        "minHeight": 580,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost http://38-84-202-170.sslip.io https://38-84-202-170.sslip.io:2053; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk4NjgzOTc4NzM0NUZFRjAKUldUdy9rVnplRGxvbURBUnN5Zjd3MUtRcXE1dDVmaHo2UTdXeWN3c3dDblFkazE3WHVseHNsWG0K",
+      "dangerousInsecureTransportProtocol": true,
+      "endpoints": [
+        "http://38-84-202-170.sslip.io/voiceclean/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

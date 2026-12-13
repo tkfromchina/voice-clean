@@ -1,0 +1,22 @@
+# Dependencies & build outputs
+/node_modules
+/dist
+/target
+/src-tauri/target
+/release-updater
+
+# Local test artifacts
+*.wav
+!tests/fixtures/*.wav
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets & keys (never commit)
+*.key
+*.pem
+.env
+.env.*
