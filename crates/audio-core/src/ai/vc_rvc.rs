@@ -284,6 +284,7 @@ fn extract_session_io_meta(session: &Session) -> (Vec<(String, Vec<i64>)>, Vec<(
 
 /// Build an ORT session preferring DirectML GPU on Windows, with automatic fallback to CPU.
 pub fn open_vc_session(model_path: &Path, cpu_threads: usize) -> Result<(Session, ExecutionBackend), String> {
+    super::ensure_ort_initialized()?;
     let threads = cpu_threads.clamp(1, 4);
 
     #[cfg(target_os = "windows")]

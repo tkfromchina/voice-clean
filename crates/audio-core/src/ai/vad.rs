@@ -46,6 +46,7 @@ pub struct SileroVad {
 
 impl SileroVad {
     pub fn from_file(model_path: &Path, threshold: f32) -> Result<Self, String> {
+        super::ensure_ort_initialized()?;
         let session = Session::builder()
             .map_err(|e| format!("Silero VAD SessionBuilder 失败: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)

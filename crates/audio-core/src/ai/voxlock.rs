@@ -99,6 +99,7 @@ impl VoxLockExtractor {
         profile_16k: &[f32],
         intra_threads: usize,
     ) -> Result<Self, String> {
+        super::ensure_ort_initialized()?;
         if profile_16k.len() < VOXLOCK_RATE {
             return Err("VoxLock 声纹样本长度不足 1 秒。".into());
         }

@@ -29,6 +29,55 @@ pub use vc_zeroshot::{ZeroShotConfig, ZeroShotConverter};
 
 use serde::{Deserialize, Serialize};
 
+/// Initialize ONNX Runtime once. On Windows (`load-dynamic`), locates the bundled
+/// DirectML-enabled `onnxruntime.dll` next to the executable (or via `ORT_DYLIB_PATH`).
+pub fn ensure_ort_initialized() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::PathBuf;
+        use std::sync::OnceLock;
+        static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+        return ORT_INIT
+            .get_or_init(|| {
+                let mut candidates: Vec<PathBuf> = Vec::new();
+                if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+                    candidates.push(PathBuf::from(env_path));
+                }
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(dir) = exe.parent() {
+                        candidates.push(dir.join("onnxruntime.dll"));
+                        candidates.push(dir.join("resources").join("onnxruntime.dll"));
+                    }
+                }
+                candidates.push(PathBuf::from("onnxruntime.dll"));
+
+                for path in &candidates {
+                    if path.is_file() {
+                        if let Ok(builder) = ort::init_from(path) {
+                            builder.commit();
+                            return Ok(());
+                        }
+                    }
+                }
+                // Fallback to system/PATH resolution
+                ort::init_from("onnxruntime.dll")
+                    .map(|b| {
+                        b.commit();
+                    })
+                    .map_err(|e| {
+                        format!(
+                            "无法加载 onnxruntime.dll（请确认安装包完整且未删除程序目录下的 onnxruntime.dll）: {e}"
+                        )
+                    })
+            })
+            .clone();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessingMode {

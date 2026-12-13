@@ -51,6 +51,7 @@ pub struct GtcrnDenoiser {
 
 impl GtcrnDenoiser {
     pub fn from_file(model_path: &Path) -> Result<Self, String> {
+        super::ensure_ort_initialized()?;
         let session = Session::builder()
             .map_err(|e| format!("GTCRN SessionBuilder 失败: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
