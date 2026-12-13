@@ -27,12 +27,12 @@
   --segment-selected: #ffffff;
   --segment-track: rgba(118, 118, 128, 0.12);
 
-  /* System colors */
+  /* System colors (verified >= 4.5:1 on tinted & cell surfaces in Light mode) */
   --accent: #007aff;
   --accent-fill: #0071ec;
   --accent-text: #0062ce;
-  --red: #d70015;
-  --green: #248a3d;
+  --red: #c40014;
+  --green: #1c7430;
   --green-fill: #34c759;
   --orange: #c93400;
   --orange-fill: #ff9500;
@@ -312,6 +312,11 @@ body {
   transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
+.vc-segmented button:hover:not([aria-checked="true"]) {
+  background: var(--fill-2);
+}
+
+.vc-segmented button[aria-checked="true"],
 .vc-segmented button[aria-pressed="true"] {
   background: var(--segment-selected);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
@@ -407,6 +412,11 @@ body {
   font-family: var(--font);
   font-size: 0.75rem;
   cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.vc-select:hover {
+  background: var(--fill);
 }
 
 /* ---------- Apple Toggle Switch ---------- */
@@ -496,9 +506,27 @@ body {
   color: #ffffff;
 }
 
+.vc-btn--prominent:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
 .vc-btn--tinted {
   background: var(--fill-2);
   color: var(--accent-text);
+}
+
+.vc-btn--tinted:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.vc-btn--compact {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.75rem;
+}
+
+.vc-btn--danger:hover:not(:disabled) {
+  background: rgba(255, 59, 48, 0.22);
 }
 
 .vc-btn:disabled {
@@ -626,6 +654,11 @@ body {
   justify-content: center;
   gap: 1px;
   cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+
+.vc-quality-chip:hover:not([aria-pressed="true"]) {
+  background: var(--fill);
 }
 
 .vc-quality-chip small {
@@ -667,6 +700,11 @@ body {
   align-items: center;
   justify-content: space-between;
   cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+
+.vc-drawer-trigger:hover {
+  background: var(--fill-2);
 }
 
 .vc-drawer-trigger-left {
@@ -723,6 +761,11 @@ body {
   font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+
+.vc-eq-chip:hover:not([aria-pressed="true"]) {
+  background: var(--fill);
 }
 
 .vc-eq-chip[aria-pressed="true"] {
@@ -800,9 +843,41 @@ body {
   }
 }
 
+/* Dismissible inline error banner for IPC / runtime failures */
+.vc-alert-banner {
+  background: rgba(255, 59, 48, 0.12);
+  border: 0.5px solid rgba(196, 0, 20, 0.28);
+  border-radius: var(--radius-md);
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--red);
+}
+
+.vc-row--flush {
+  padding: 0;
+  min-height: 34px;
+}
+
+.vc-vp-body--divided {
+  border-bottom: 0.5px solid var(--separator);
+}
+
 @media (prefers-contrast: more) {
   :root {
-    --label-2: rgba(60, 60, 67, 0.85);
+    --label-2: rgba(40, 40, 45, 0.88);
     --separator: rgba(60, 60, 67, 0.55);
+    --glass-border: rgba(60, 60, 67, 0.45);
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --label-2: rgba(242, 242, 247, 0.88);
+    --separator: rgba(180, 180, 190, 0.6);
+    --glass-border: rgba(255, 255, 255, 0.36);
   }
 }

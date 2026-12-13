@@ -1,18 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { HeaderStatusBar } from "./components/HeaderStatusBar";
 import {
   ArrowDownCircleIcon,
   ChevronIcon,
   FolderIcon,
   HeadphonesIcon,
-  MicIcon,
-  MicOffIcon,
   PlayIcon,
   PlusIcon,
   RecordDotIcon,
   RefreshIcon,
   SlidersIcon,
   StopIcon,
-  WaveformIcon,
 } from "./components/Icons";
 import {
   cancelProfileRecording,
@@ -23,7 +21,6 @@ import {
   fetchEngineState,
   fetchModelsStatus,
   fetchRecordingStatus,
-  fetchTelemetry,
   fetchVoiceModels,
   fetchVoiceProfileAudio,
   fetchVoiceProfileInfo,
@@ -68,36 +65,33 @@ const EQ_PRESET_GAINS: Record<Exclude<EqPreset, "custom">, [number, number, numb
   esports: [-2.5, 3.5, 2.0],
 };
 
-function dbToPercent(db: number): number {
-  const clamped = Math.max(-60, Math.min(0, db));
-  return ((clamped + 60) / 60) * 100;
-}
-
-function formatDb(db: number): string {
-  if (db <= -59.5) return "-∞";
-  return `${db.toFixed(1)}`;
-}
+const MODE_OPTIONS: Array<{ id: ProcessingMode; label: string }> = [
+  { id: "original_dsp", label: "原声调音" },
+  { id: "voice_isolate", label: "仅留我声" },
+  { id: "natural_female", label: "自然女声" },
+];
 
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export const App: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>("…");
+  const appVersionRef = useRef<string>("…");
   const [engine, setEngine] = useState<EngineSnapshot | null>(null);
   const [devices, setDevices] = useState<AudioDevicesSnapshot>({ inputs: [], outputs: [] });
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
-    inputRmsDb: -60,
-    inputPeakDb: -60,
-    outputRmsDb: -60,
-    outputPeakDb: -60,
-    latencyMs: 0.6,
-    cpuPercent: 0.4,
-    vadActive: false,
-    vadSpeechProb: 0,
-    aiFrameMs: 0,
-    vcFrameMs: 0,
-  });
+  const [slowStats, setSlowStats] = useState<{
+    vadActive: boolean;
+    aiFrameMs: number;
+    vcFrameMs: number;
+  }>({ vadActive: false, aiFrameMs: 0, vcFrameMs: 0 });
+  const [actionError, setActionError] = useState<string | null>(null);
+  const dspSeqRef = useRef(0);
+  const vcSeqRef = useRef(0);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatusSnapshot | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -120,103 +114,118 @@ export const App: React.FC = () => {
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const silentCheckedRef = useRef(false);
 
-  const runUpdateCheck = useCallback(
-    async (silent: boolean) => {
-      if (!silent) {
-        setUpdateState({ status: "checking" });
-      }
-      try {
-        const update = await checkForAppUpdate();
-        if (!update) {
-          if (!silent) {
-            setUpdateState({ status: "up_to_date", version: appVersion });
-          }
-          return;
-        }
-
-        let downloaded = 0;
-        let total = 0;
-        setUpdateState({ status: "downloading", version: update.version, progress: 0 });
-
-        await update.downloadAndInstall((event) => {
-          if (event.event === "Started") {
-            total = event.data.contentLength ?? 0;
-          } else if (event.event === "Progress") {
-            downloaded += event.data.chunkLength;
-            const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 50;
-            setUpdateState({ status: "downloading", version: update.version, progress: pct });
-          } else if (event.event === "Finished") {
-            setUpdateState({ status: "ready", version: update.version });
-          }
-        });
-
-        setUpdateState({ status: "ready", version: update.version });
-      } catch (err) {
+  const runUpdateCheck = useCallback(async (silent: boolean) => {
+    if (!silent) {
+      setUpdateState({ status: "checking" });
+    }
+    try {
+      const update = await checkForAppUpdate();
+      if (!update) {
         if (!silent) {
-          const reason = err instanceof Error ? err.message : String(err);
-          setUpdateState({ status: "error", reason });
+          setUpdateState({ status: "up_to_date", version: appVersionRef.current });
         }
+        return;
       }
-    },
-    [appVersion],
-  );
+
+      let downloaded = 0;
+      let total = 0;
+      setUpdateState({ status: "downloading", version: update.version, progress: 0 });
+
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 50;
+          setUpdateState({ status: "downloading", version: update.version, progress: pct });
+        } else if (event.event === "Finished") {
+          setUpdateState({ status: "ready", version: update.version });
+        }
+      });
+
+      setUpdateState({ status: "ready", version: update.version });
+    } catch (err) {
+      if (!silent) {
+        setUpdateState({ status: "error", reason: errMsg(err) });
+      }
+    }
+  }, []);
 
   const refreshDevices = useCallback(async () => {
-    const snap = await fetchDevices();
-    setDevices(snap);
+    try {
+      setActionError(null);
+      const snap = await fetchDevices();
+      setDevices(snap);
+    } catch (err) {
+      setActionError(`刷新音频设备失败：${errMsg(err)}`);
+    }
   }, []);
 
   const refreshV2Status = useCallback(async () => {
-    const [mStatus, pInfo, eng, voices] = await Promise.all([
-      fetchModelsStatus(),
-      fetchVoiceProfileInfo(),
-      fetchEngineState(),
-      fetchVoiceModels(),
-    ]);
-    setModelsStatus(mStatus);
-    setProfileInfo(pInfo);
-    setEngine(eng);
-    setVoiceModels(voices);
+    try {
+      const [mStatus, pInfo, eng, voices] = await Promise.all([
+        fetchModelsStatus(),
+        fetchVoiceProfileInfo(),
+        fetchEngineState(),
+        fetchVoiceModels(),
+      ]);
+      setModelsStatus(mStatus);
+      setProfileInfo(pInfo);
+      setEngine(eng);
+      setVoiceModels(voices);
+    } catch (err) {
+      setActionError(`同步引擎状态失败：${errMsg(err)}`);
+    }
   }, []);
 
   // Initial load: dynamic version via getVersion(), engine state, devices, V2/V3 models, voices, profile, autostart
   useEffect(() => {
     let active = true;
     (async () => {
-      const [ver, eng, devs, auto, mStatus, pInfo, voices] = await Promise.all([
-        fetchAppVersion(),
-        fetchEngineState(),
-        fetchDevices(),
-        fetchAutostart(),
-        fetchModelsStatus(),
-        fetchVoiceProfileInfo(),
-        fetchVoiceModels(),
-      ]);
-      if (!active) return;
-      setAppVersion(ver);
-      setEngine(eng);
-      setDevices(devs);
-      setAutostart(auto);
-      setModelsStatus(mStatus);
-      setProfileInfo(pInfo);
-      setVoiceModels(voices);
+      try {
+        const [ver, eng, devs, auto, mStatus, pInfo, voices] = await Promise.all([
+          fetchAppVersion(),
+          fetchEngineState(),
+          fetchDevices(),
+          fetchAutostart(),
+          fetchModelsStatus(),
+          fetchVoiceProfileInfo(),
+          fetchVoiceModels(),
+        ]);
+        if (!active) return;
+        appVersionRef.current = ver;
+        setAppVersion(ver);
+        setEngine(eng);
+        setDevices(devs);
+        setAutostart(auto);
+        setModelsStatus(mStatus);
+        setProfileInfo(pInfo);
+        setVoiceModels(voices);
+      } catch (err) {
+        if (!active) return;
+        setActionError(`初始化音频引擎失败：${errMsg(err)}`);
+      }
     })();
     return () => {
       active = false;
     };
   }, []);
 
-  // Subscribe to system tray actions & model download progress
+  // Subscribe to system tray actions & model download progress (runs once on mount)
   useEffect(() => {
+    let active = true;
     let unlisteners: Array<() => void> = [];
     Promise.all([
       subscribeTrayEvents(
-        (snap) => setEngine(snap),
+        (snap) => {
+          if (active) setEngine(snap);
+        },
         () => {
-          void runUpdateCheck(false);
+          if (active) void runUpdateCheck(false);
         },
       ),
       subscribeModelDownload((prog) => {
+        if (!active) return;
         setDownloadProgress(prog);
         if (prog.phase === "error") {
           setDownloadError(prog.message);
@@ -228,21 +237,27 @@ export const App: React.FC = () => {
         }
       }),
     ]).then(([trayFns, dlUnlisten]) => {
+      if (!active) {
+        trayFns.forEach((fn) => fn());
+        dlUnlisten?.();
+        return;
+      }
       unlisteners = [...trayFns, ...(dlUnlisten ? [dlUnlisten] : [])];
     });
     return () => {
+      active = false;
       unlisteners.forEach((fn) => fn());
     };
   }, [runUpdateCheck, refreshV2Status]);
 
-  // Real-time 30Hz telemetry polling for smooth dual-row level meters
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      fetchTelemetry()
-        .then(setTelemetry)
-        .catch(() => {});
-    }, 33);
-    return () => window.clearInterval(timer);
+  const handleSlowTelemetry = useCallback((snap: TelemetrySnapshot) => {
+    setSlowStats((prev) =>
+      prev.vadActive === snap.vadActive &&
+      Math.abs(prev.aiFrameMs - snap.aiFrameMs) < 0.05 &&
+      Math.abs(prev.vcFrameMs - snap.vcFrameMs) < 0.05
+        ? prev
+        : { vadActive: snap.vadActive, aiFrameMs: snap.aiFrameMs, vcFrameMs: snap.vcFrameMs },
+    );
   }, []);
 
   // Poll 6-second voiceprint recording progress while active
@@ -288,25 +303,59 @@ export const App: React.FC = () => {
 
   const handleToggleMaster = async () => {
     if (!engine) return;
-    const next = await updateEngineEnabled(!engine.enabled);
-    setEngine(next);
+    try {
+      setActionError(null);
+      const next = await updateEngineEnabled(!engine.enabled);
+      setEngine(next);
+    } catch (err) {
+      setActionError(`切换处理总开关失败：${errMsg(err)}`);
+    }
   };
 
   const handleToggleMute = async () => {
     if (!engine) return;
-    const next = await updateEngineMuted(!engine.muted);
-    setEngine(next);
+    try {
+      setActionError(null);
+      const next = await updateEngineMuted(!engine.muted);
+      setEngine(next);
+    } catch (err) {
+      setActionError(`切换静音状态失败：${errMsg(err)}`);
+    }
   };
 
   const handleModeChange = async (mode: ProcessingMode) => {
-    const next = await updateProcessingMode(mode);
-    setEngine(next);
+    try {
+      setActionError(null);
+      const next = await updateProcessingMode(mode);
+      setEngine(next);
+    } catch (err) {
+      setActionError(`切换处理模式失败：${errMsg(err)}`);
+    }
+  };
+
+  const handleModeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = MODE_OPTIONS.findIndex((m) => m.id === engine?.mode);
+    if (idx === -1) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      void handleModeChange(MODE_OPTIONS[(idx + 1) % MODE_OPTIONS.length].id);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      void handleModeChange(
+        MODE_OPTIONS[(idx - 1 + MODE_OPTIONS.length) % MODE_OPTIONS.length].id,
+      );
+    }
   };
 
   const handleToggleGtcrn = async () => {
     if (!engine) return;
-    const next = await updateGtcrnEnabled(!engine.gtcrnEnabled);
-    setEngine(next);
+    try {
+      setActionError(null);
+      const next = await updateGtcrnEnabled(!engine.gtcrnEnabled);
+      setEngine(next);
+    } catch (err) {
+      setActionError(`切换 GTCRN 去底噪失败：${errMsg(err)}`);
+    }
   };
 
   const handleDownloadModels = async () => {
@@ -357,10 +406,17 @@ export const App: React.FC = () => {
   const handleVcPatch = async (patch: Partial<VcRuntimeParams>) => {
     if (!engine) return;
     setVcActionError(null);
+    const seq = ++vcSeqRef.current;
     const merged: VcRuntimeParams = { ...engine.vcParams, ...patch };
     setEngine({ ...engine, vcParams: merged });
-    const next = await updateVcParams(merged);
-    setEngine(next);
+    try {
+      const next = await updateVcParams(merged);
+      if (seq === vcSeqRef.current) {
+        setEngine(next);
+      }
+    } catch (err) {
+      setVcActionError(`更新变声参数失败：${errMsg(err)}`);
+    }
   };
 
   const handleSelectVoice = async (filename: string) => {
@@ -447,10 +503,17 @@ export const App: React.FC = () => {
 
   const handleDspPatch = async (patch: Partial<DspConfig>) => {
     if (!engine) return;
+    const seq = ++dspSeqRef.current;
     const merged: DspConfig = { ...engine.dsp, ...patch };
     setEngine({ ...engine, dsp: merged });
-    const next = await updateDspConfig(merged);
-    setEngine(next);
+    try {
+      const next = await updateDspConfig(merged);
+      if (seq === dspSeqRef.current) {
+        setEngine(next);
+      }
+    } catch (err) {
+      setActionError(`更新 DSP 参数失败：${errMsg(err)}`);
+    }
   };
 
   const handleSelectPreset = async (preset: EqPreset) => {
@@ -471,16 +534,22 @@ export const App: React.FC = () => {
     if (!engine) return;
     const merged = { ...engine.routing, ...patch };
     setEngine({ ...engine, routing: merged });
-    const next = await updateRouting(merged);
-    setEngine(next);
+    try {
+      setActionError(null);
+      const next = await updateRouting(merged);
+      setEngine(next);
+    } catch (err) {
+      setActionError(`切换音频路由失败：${errMsg(err)}`);
+    }
   };
 
   const handleToggleAutostart = async () => {
     try {
+      setActionError(null);
       const next = await updateAutostart(!autostart);
       setAutostart(next);
-    } catch {
-      // Ignore on unsupported dev environments
+    } catch (err) {
+      setActionError(`设置开机自启失败：${errMsg(err)}`);
     }
   };
 
@@ -503,114 +572,60 @@ export const App: React.FC = () => {
 
   return (
     <div className="vc-shell">
-      {/* 1. Sticky Top Status Bar (Liquid Glass functional layer) */}
-      <header className="vc-header">
-        <div className="vc-header-top">
-          <div className="vc-brand">
-            <WaveformIcon size={18} />
-            <h1 className="vc-brand-title">VoiceClean</h1>
-            <span className="vc-version-pill" aria-label="应用版本号">
-              v{appVersion}
-            </span>
-          </div>
-
-          <div className="vc-header-controls">
-            <button
-              type="button"
-              className={`vc-icon-btn ${engine?.muted ? "vc-icon-btn--danger" : ""}`}
-              onClick={handleToggleMute}
-              aria-label={engine?.muted ? "取消静音" : "快速静音"}
-              aria-pressed={engine?.muted ?? false}
-              title={engine?.muted ? "取消静音" : "快速静音"}
-            >
-              {engine?.muted ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
-            </button>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={engine?.enabled ?? false}
-              aria-label="总处理开关"
-              className="vc-switch"
-              onClick={handleToggleMaster}
-            />
-          </div>
-        </div>
-
-        <div className="vc-meta-row">
-          <span>
-            {engine?.muted
-              ? "已静音"
-              : engine?.enabled
-                ? engine.statusMessage
-                : "处理已旁路（原声直通）"}
-          </span>
-          <div className="vc-badges">
-            <span className="vc-badge">{telemetry.latencyMs.toFixed(1)} ms</span>
-            <span className="vc-badge">CPU {telemetry.cpuPercent.toFixed(1)}%</span>
-          </div>
-        </div>
-
-        {/* Dual-row smooth acoustic level meters */}
-        <div className="vc-meters" aria-label="实时输入输出电平表">
-          <div className="vc-meter-row">
-            <span className="vc-meter-label">输入</span>
-            <div className="vc-meter-track">
-              <div
-                className={`vc-meter-fill ${engine?.muted ? "vc-meter-fill--muted" : "vc-meter-fill--in"}`}
-                style={{ width: `${dbToPercent(telemetry.inputRmsDb)}%` }}
-              />
-            </div>
-            <span className="vc-meter-value">{formatDb(telemetry.inputPeakDb)} dB</span>
-          </div>
-
-          <div className="vc-meter-row">
-            <span className="vc-meter-label">输出</span>
-            <div className="vc-meter-track">
-              <div
-                className={`vc-meter-fill ${engine?.muted ? "vc-meter-fill--muted" : "vc-meter-fill--out"}`}
-                style={{ width: `${dbToPercent(telemetry.outputRmsDb)}%` }}
-              />
-              <span className="vc-meter-ceiling" title="硬限幅天花板 -1.5 dBFS" />
-            </div>
-            <span className="vc-meter-value">{formatDb(telemetry.outputPeakDb)} dB</span>
-          </div>
-        </div>
-      </header>
+      {/* 1. Sticky Top Status Bar (isolated 30Hz polling + Liquid Glass functional layer) */}
+      <HeaderStatusBar
+        appVersion={appVersion}
+        engine={engine}
+        onToggleMute={() => void handleToggleMute()}
+        onToggleMaster={() => void handleToggleMaster()}
+        onTelemetryTick={handleSlowTelemetry}
+      />
 
       <main className="vc-main">
-        {/* 2. Three-Segment Mode Switcher (V2 Unlocked) */}
+        {actionError && (
+          <div className="vc-alert-banner" role="alert">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              className="vc-btn vc-btn--tinted vc-btn--compact"
+              onClick={() => setActionError(null)}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+
+        {/* 2. Three-Segment Mode Switcher (Apple HIG RadioGroup + Arrow Key Navigation) */}
         <section aria-label="处理模式">
-          <div className="vc-segmented" role="group" aria-label="音频处理模式切换">
-            <button
-              type="button"
-              aria-pressed={engine?.mode === "original_dsp"}
-              onClick={() => handleModeChange("original_dsp")}
-            >
-              原声调音
-            </button>
-            <button
-              type="button"
-              aria-pressed={engine?.mode === "voice_isolate"}
-              onClick={() => handleModeChange("voice_isolate")}
-            >
-              仅留我声
-            </button>
-            <button
-              type="button"
-              aria-pressed={engine?.mode === "natural_female"}
-              onClick={() => handleModeChange("natural_female")}
-            >
-              自然女声
-            </button>
+          <div
+            className="vc-segmented"
+            role="radiogroup"
+            aria-label="音频处理模式切换"
+            onKeyDown={handleModeKeyDown}
+          >
+            {MODE_OPTIONS.map((opt) => {
+              const selected = engine?.mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => void handleModeChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </section>
 
         {engine?.mode === "voice_isolate" && (
           <p className="vc-mode-hint">
             {engine.aiReady
-              ? telemetry.vadActive
-                ? `仅留我声运行中 · Silero VAD 语音活跃 · AI 耗时 ${telemetry.aiFrameMs.toFixed(1)} ms`
+              ? slowStats.vadActive
+                ? `仅留我声运行中 · Silero VAD 语音活跃 · AI 耗时 ${slowStats.aiFrameMs.toFixed(1)} ms`
                 : "仅留我声运行中 · Silero VAD 静音休眠省电（下游推理已暂停）"
               : !modelsStatus?.allReady
                 ? "AI 模型尚未下载，当前已平滑降级为 48kHz 纯净 DSP 直通，下载后自动生效。"
@@ -622,7 +637,7 @@ export const App: React.FC = () => {
         {engine?.mode === "natural_female" && (
           <p className="vc-mode-hint">
             {engine.vcReady
-              ? `自然女声运行中 · ${engine.vcBackend} · 单帧 ${telemetry.vcFrameMs.toFixed(1)} ms${engine.vcParams.withIsolation && engine.aiReady ? " · 已先滤室友" : ""}`
+              ? `自然女声运行中 · ${engine.vcBackend} · 单帧 ${slowStats.vcFrameMs.toFixed(1)} ms${engine.vcParams.withIsolation && engine.aiReady ? " · 已先滤室友" : ""}`
               : !modelsStatus?.v3Ready
                 ? "RVC 基础引擎（ContentVec + RMVPE）尚未下载，当前保持平滑直通。"
                 : !engine.vcParams.selectedVoice
@@ -641,7 +656,7 @@ export const App: React.FC = () => {
               <div className="vc-badges">
                 <span className="vc-pill-vad">{engine.vcBackend}</span>
                 {engine.vcReady && (
-                  <span className="vc-badge">{telemetry.vcFrameMs.toFixed(1)} ms</span>
+                  <span className="vc-badge">{slowStats.vcFrameMs.toFixed(1)} ms</span>
                 )}
               </div>
             </div>
@@ -649,7 +664,7 @@ export const App: React.FC = () => {
             <section className="vc-card" aria-label="自然女声 RVC 控制面板">
               {/* Base Engine (ContentVec + RMVPE) Status */}
               {modelsStatus && !modelsStatus.v3Ready && (
-                <div className="vc-vp-body" style={{ borderBottom: "0.5px solid var(--separator)" }}>
+                <div className="vc-vp-body vc-vp-body--divided">
                   <div className="vc-vp-header">
                     <div className="vc-row-label">
                       <span className="vc-row-title">
@@ -911,8 +926,7 @@ export const App: React.FC = () => {
           ) : (
             <button
               type="button"
-              className="vc-btn vc-btn--tinted"
-              style={{ minHeight: 24, padding: "0 8px", fontSize: "0.6875rem" }}
+              className="vc-btn vc-btn--tinted vc-btn--compact"
               disabled={isDownloadingModels}
               onClick={() => void handleDownloadModels()}
             >
@@ -1168,7 +1182,7 @@ export const App: React.FC = () => {
 
           {drawerOpen && dsp && (
             <div className="vc-drawer-body">
-              <div className="vc-row" style={{ padding: 0, minHeight: 34 }}>
+              <div className="vc-row vc-row--flush">
                 <div className="vc-row-label">
                   <span className="vc-row-title">80Hz 高通滤波</span>
                   <span className="vc-row-sub">切除电源嗡嗡声与桌面震动</span>
