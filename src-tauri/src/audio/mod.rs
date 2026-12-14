@@ -187,8 +187,16 @@ pub struct SharedControls {
 impl SharedControls {
     pub fn new(data_dir: PathBuf) -> Self {
         let profile_path = data_dir.join(VOICE_PROFILE_FILENAME);
+        let voices_dir = data_dir.join("models").join("voices");
         let mut vc_params = VcRuntimeParams::default();
         vc_params.with_isolation = profile_path.is_file();
+        if let Some(first) = scan_voice_models(&voices_dir)
+            .into_iter()
+            .find(|v| v.compatible)
+        {
+            vc_params.selected_voice = Some(first.filename);
+            vc_params.pitch_semitones = first.default_pitch;
+        }
         let v3_shared = Arc::new(V3SharedState::default());
         v3_shared.apply_params(&vc_params);
 
@@ -417,8 +425,21 @@ impl AudioEngineManager {
         inspect_voice_profile(&self.profile_path())
     }
 
-    /// Restart the audio backend so `RealtimeVoiceIsolator` picks up newly downloaded models or profile.
+    /// Restart the audio backend so `RealtimeVoiceIsolator` and `RealtimeRvcConverter` pick up newly downloaded models or profile.
     pub fn reload_ai_engine(&self) -> EngineSnapshot {
+        // Auto-select the first compatible built-in female voice if none is selected yet
+        {
+            let mut params = self.controls.vc_params.lock().unwrap();
+            if params.selected_voice.is_none() {
+                let voices = scan_voice_models(&self.voices_dir());
+                if let Some(first) = voices.into_iter().find(|v| v.compatible) {
+                    params.selected_voice = Some(first.filename);
+                    params.pitch_semitones = first.default_pitch;
+                    self.controls.v3_shared.apply_params(&params);
+                }
+            }
+        }
+
         let routing = self.routing.lock().unwrap().clone();
         let (rec_tx, rec_rx) = create_recording_tap();
         *self.rec_consumer.lock().unwrap() = Some(rec_rx);

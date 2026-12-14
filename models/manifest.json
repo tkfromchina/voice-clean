@@ -1,9 +1,9 @@
 {
-  "version": 3,
+  "version": 4,
   "models": [
     {
       "id": "silero_vad",
-      "name": "Silero VAD v5",
+      "name": "Silero VAD 语音检测",
       "filename": "silero_vad.onnx",
       "role": "vad",
       "group": "v2",
@@ -14,7 +14,7 @@
     },
     {
       "id": "gtcrn_simple",
-      "name": "GTCRN Streaming Denoiser",
+      "name": "AI 强力去底噪引擎",
       "filename": "gtcrn_simple.onnx",
       "role": "denoise",
       "group": "v2",
@@ -25,7 +25,7 @@
     },
     {
       "id": "voxlock_enroll",
-      "name": "VoxLock Speaker Encoder",
+      "name": "个人声纹提取引擎",
       "filename": "enroll.onnx",
       "role": "enroll",
       "group": "v2",
@@ -36,7 +36,7 @@
     },
     {
       "id": "voxlock_chunk_int8",
-      "name": "VoxLock Streaming Extractor (INT8)",
+      "name": "滤室友声纹隔离引擎",
       "filename": "chunk_int8.onnx",
       "role": "extract",
       "group": "v2",
@@ -47,7 +47,7 @@
     },
     {
       "id": "rvc_contentvec",
-      "name": "ContentVec 768 Feature Extractor",
+      "name": "女声语音特征引擎",
       "filename": "contentvec_768.onnx",
       "role": "vc_feature",
       "group": "v3",
@@ -58,7 +58,7 @@
     },
     {
       "id": "rvc_rmvpe",
-      "name": "RMVPE Pitch Extractor",
+      "name": "女声音高追踪引擎",
       "filename": "rmvpe.onnx",
       "role": "vc_pitch",
       "group": "v3",
@@ -66,6 +66,28 @@
       "url": "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx",
       "bytes": 361688443,
       "sha256": "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd"
+    },
+    {
+      "id": "voice_natural_gentle",
+      "name": "温柔自然女声（内置）",
+      "filename": "natural_female_gentle.onnx",
+      "role": "vc_voice",
+      "group": "v3",
+      "required": false,
+      "url": "https://huggingface.co/wok000/vcclient_model/resolve/main/test/test-official-v2-f0-40k-l12-hubert/test-official-v2-f0-40k-l12-hubert_simple_full.onnx",
+      "bytes": 110410740,
+      "sha256": "55cc92381fb0a9f94b9b8110bf763a9f56d886e56610a2c1a8a556bbeb12a112"
+    },
+    {
+      "id": "voice_natural_sweet",
+      "name": "清甜少女声（内置）",
+      "filename": "natural_female_sweet.onnx",
+      "role": "vc_voice",
+      "group": "v3",
+      "required": false,
+      "url": "https://huggingface.co/wok000/vcclient_model/resolve/main/test/test-ddpn-v2-f0-40k-l12-hubert/test-ddpn-v2-f0-40k-l12-hubert_simple_full.onnx",
+      "bytes": 110410739,
+      "sha256": "305a5cf0db7ef01c9c8d8bf2372082246851486733a4da36692684f2e860f6e5"
     }
   ]
 }

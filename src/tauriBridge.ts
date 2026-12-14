@@ -58,7 +58,7 @@ let mockState: EngineSnapshot = {
     rmsMix: 0.25,
     qualityPreset: "balanced",
     withIsolation: true,
-    selectedVoice: null,
+    selectedVoice: "natural_female_gentle.onnx",
   },
   vcReady: false,
   vcBackend: "CPU",
@@ -265,7 +265,32 @@ export async function confirmStorageDirectory(dir: string): Promise<StorageConfi
 
 export async function fetchVoiceModels(): Promise<VoiceModelInfo[]> {
   if (!isTauriRuntime()) {
-    return [];
+    return [
+      {
+        filename: "natural_female_gentle.onnx",
+        displayName: "温柔自然女声（内置）",
+        path: "D:\\VoiceCleanData\\models\\voices\\natural_female_gentle.onnx",
+        bytes: 110_410_740,
+        defaultPitch: 12,
+        sampleRate: 40000,
+        hasF0: true,
+        featureDim: 768,
+        compatible: true,
+        error: null,
+      },
+      {
+        filename: "natural_female_sweet.onnx",
+        displayName: "清甜少女声（内置）",
+        path: "D:\\VoiceCleanData\\models\\voices\\natural_female_sweet.onnx",
+        bytes: 110_410_739,
+        defaultPitch: 12,
+        sampleRate: 40000,
+        hasF0: true,
+        featureDim: 768,
+        compatible: true,
+        error: null,
+      },
+    ];
   }
   return invoke<VoiceModelInfo[]>("list_voice_models");
 }

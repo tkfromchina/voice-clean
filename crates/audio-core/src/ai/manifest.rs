@@ -96,7 +96,11 @@ pub fn check_models_status(models_dir: &Path) -> ModelsStatusSnapshot {
     let mut statuses = Vec::with_capacity(manifest.models.len());
 
     for entry in &manifest.models {
-        let path = models_dir.join(&entry.filename);
+        let path = if entry.role == "vc_voice" {
+            models_dir.join("voices").join(&entry.filename)
+        } else {
+            models_dir.join(&entry.filename)
+        };
         let actual = std::fs::metadata(&path)
             .ok()
             .filter(|m| m.is_file())
@@ -187,7 +191,7 @@ mod tests {
     #[test]
     fn embedded_manifest_contains_v2_and_v3_models() {
         let m = default_manifest();
-        assert_eq!(m.models.len(), 6);
+        assert_eq!(m.models.len(), 8);
         let ids: Vec<&str> = m.models.iter().map(|e| e.id.as_str()).collect();
         assert!(ids.contains(&"silero_vad"));
         assert!(ids.contains(&"gtcrn_simple"));
@@ -195,6 +199,8 @@ mod tests {
         assert!(ids.contains(&"voxlock_chunk_int8"));
         assert!(ids.contains(&"rvc_contentvec"));
         assert!(ids.contains(&"rvc_rmvpe"));
+        assert!(ids.contains(&"voice_natural_gentle"));
+        assert!(ids.contains(&"voice_natural_sweet"));
         for entry in &m.models {
             assert_eq!(entry.sha256.len(), 64, "SHA256 must be 64 hex chars");
             assert!(entry.bytes > 100_000);

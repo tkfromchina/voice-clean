@@ -840,26 +840,28 @@ export const App: React.FC = () => {
         {engine?.mode === "natural_female" && (
           <>
             <div className="vc-section-header">
-              <span className="vc-section-title">自然女声 · RVC v2 引擎</span>
+              <span className="vc-section-title">自然女声</span>
               <div className="vc-badges">
-                <span className="vc-pill-vad">{engine.vcBackend}</span>
+                <span className="vc-pill-vad">
+                  {engine.vcBackend === "DirectML GPU" ? "显卡加速" : engine.vcBackend}
+                </span>
                 {engine.vcReady && (
                   <span className="vc-badge">{slowStats.vcFrameMs.toFixed(1)} ms</span>
                 )}
               </div>
             </div>
 
-            <section className="vc-card" aria-label="自然女声 RVC 控制面板">
-              {/* Base Engine (ContentVec + RMVPE) Status */}
+            <section className="vc-card" aria-label="自然女声控制面板">
+              {/* Base Engine + Built-in Female Voices Status */}
               {modelsStatus && !modelsStatus.v3Ready && (
                 <div className="vc-vp-body vc-vp-body--divided">
                   <div className="vc-vp-header">
                     <div className="vc-row-label">
                       <span className="vc-row-title">
-                        RVC 基础引擎
-                        <span className="vc-pill-warn">未下载</span>
+                        自然女声引擎包（含 2 款内置女声）
+                        <span className="vc-pill-warn">待部署</span>
                         <InfoTip
-                          text={`ContentVec 768 + RMVPE 音高提取（共 ${formatMb(modelsStatus.v3TotalBytes)}），下载后即可启用实时变声`}
+                          text={`包含女声变声引擎与 2 款开箱即用的内置自然女声音色（共 ${formatMb(modelsStatus.v3TotalBytes)}），自动保存至你选择的 D 盘目录`}
                         />
                       </span>
                     </div>
@@ -884,7 +886,7 @@ export const App: React.FC = () => {
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={Math.round(downloadProgress.percent)}
-                        aria-label="RVC 基础引擎下载进度"
+                        aria-label="自然女声引擎下载进度"
                       >
                         <div
                           className="vc-progress-fill"
@@ -903,13 +905,13 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Voice Model Selector + Import / Open Folder */}
+              {/* Voice Model Selector + Optional External Voice Import */}
               <div className="vc-vp-body">
                 <div className="vc-row-label">
                   <label htmlFor="vc-voice-select" className="vc-row-title">
-                    女声音色模型（.onnx）
-                    {modelsStatus?.v3Ready && <span className="vc-pill-ok">基础引擎就绪</span>}
-                    <InfoTip text="加载时自动校验 ONNX 张量接口，支持同名 .json 预设升调与采样率" />
+                    选择女声音色
+                    {modelsStatus?.v3Ready && <span className="vc-pill-ok">已就绪</span>}
+                    <InfoTip text="已内置 2 款自然女声音色，部署完成后直接选中即用；也可导入你喜欢的外部音色文件" />
                   </label>
                 </div>
 
@@ -921,11 +923,12 @@ export const App: React.FC = () => {
                     onChange={(e) => void handleSelectVoice(e.target.value)}
                   >
                     <option value="">
-                      {voiceModels.length === 0 ? "暂无音色（请导入 .onnx）" : "未加载（原声直通）"}
+                      {voiceModels.length === 0 ? "部署完成后自动载入内置女声" : "暂不启用（原声）"}
                     </option>
                     {voiceModels.map((v) => (
                       <option key={v.filename} value={v.filename}>
-                        {v.displayName} ({Math.round(v.sampleRate / 1000)}kHz{v.compatible ? "" : " · 不兼容"})
+                        {v.displayName}
+                        {v.compatible ? "" : "（不兼容）"}
                       </option>
                     ))}
                   </select>
@@ -934,18 +937,18 @@ export const App: React.FC = () => {
                     type="button"
                     className="vc-btn vc-btn--tinted"
                     onClick={() => void handleImportVoice()}
-                    title="导入本地 RVC v2 .onnx 音色模型"
+                    title="可选：导入更多自定义音色文件"
                   >
                     <PlusIcon size={13} />
-                    导入 .onnx
+                    添加音色
                   </button>
 
                   <button
                     type="button"
                     className="vc-icon-btn"
                     onClick={() => void handleOpenVoicesDir()}
-                    aria-label="打开音色模型文件夹"
-                    title="打开音色目录"
+                    aria-label="打开音色文件夹"
+                    title="打开音色文件夹"
                   >
                     <FolderIcon size={14} />
                   </button>
@@ -957,10 +960,13 @@ export const App: React.FC = () => {
                   </span>
                 )}
 
-                {/* 3 Core Tuning Controls: Pitch, RMS Mix, Quality/Latency Preset */}
+                {/* 3 Core Tuning Controls */}
                 <div className="vc-slider-group">
                   <div className="vc-slider-head">
-                    <span>音调偏移（Pitch）</span>
+                    <span>
+                      声音高低
+                      <InfoTip text="男声变女声推荐 +12，声音偏低沉可调至 +13~+14，女生微调选 0" />
+                    </span>
                     <span className="vc-slider-val">
                       {engine.vcParams.pitchSemitones > 0
                         ? `+${engine.vcParams.pitchSemitones}`
@@ -975,14 +981,17 @@ export const App: React.FC = () => {
                     max={16}
                     step={1}
                     value={engine.vcParams.pitchSemitones}
-                    aria-label="音调偏移半音"
+                    aria-label="声音高低"
                     onChange={(e) => void handleVcPatch({ pitchSemitones: Number(e.target.value) })}
                   />
                 </div>
 
                 <div className="vc-slider-group">
                   <div className="vc-slider-head">
-                    <span>响度包络融合（RMS Mix）</span>
+                    <span>
+                      自然气声还原
+                      <InfoTip text="数值越小越贴近本人说话轻重与气声，默认 0.25 最自然" />
+                    </span>
                     <span className="vc-slider-val">{engine.vcParams.rmsMix.toFixed(2)}</span>
                   </div>
                   <input
@@ -992,7 +1001,7 @@ export const App: React.FC = () => {
                     max={1}
                     step={0.05}
                     value={engine.vcParams.rmsMix}
-                    aria-label="响度包络融合"
+                    aria-label="自然气声还原"
                     onChange={(e) => void handleVcPatch({ rmsMix: Number(e.target.value) })}
                   />
                 </div>
@@ -1238,8 +1247,8 @@ export const App: React.FC = () => {
           <div className="vc-row">
             <div className="vc-row-label">
               <span className="vc-row-title">
-                GTCRN 流式去底噪
-                <InfoTip text="超轻量 16kHz CPU 去底噪，仅在「仅留我声」模式下生效" />
+                AI 强力去底噪
+                <InfoTip text="超轻量 AI 去风扇/键盘/环境底噪，仅在「仅留我声」模式下生效" />
               </span>
             </div>
             <button

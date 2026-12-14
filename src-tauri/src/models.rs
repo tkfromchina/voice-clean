@@ -167,10 +167,20 @@ fn run_download_loop(
     let mut completed_files = 0usize;
 
     for entry in &targets {
-        let target_path = models_dir.join(&entry.filename);
+        let target_dir = if entry.role == "vc_voice" {
+            let d = models_dir.join("voices");
+            let _ = std::fs::create_dir_all(&d);
+            d
+        } else {
+            models_dir.clone()
+        };
+        let target_path = target_dir.join(&entry.filename);
         if let Ok(meta) = std::fs::metadata(&target_path) {
             if meta.is_file() && meta.len() == entry.bytes {
                 if verify_file_sha256(&target_path, &entry.sha256).is_ok() {
+                    if entry.role == "vc_voice" {
+                        ensure_voice_sidecar(&target_path, &entry.name);
+                    }
                     base_downloaded += entry.bytes;
                     completed_files += 1;
                     continue;
@@ -198,7 +208,7 @@ fn run_download_loop(
                             message: format!("正在释放内置引擎 {}...", entry.name),
                         },
                     );
-                    let tmp_path = models_dir.join(format!("{}.tmp", entry.filename));
+                    let tmp_path = target_dir.join(format!("{}.tmp", entry.filename));
                     if std::fs::copy(&bundled_path, &tmp_path).is_ok()
                         && verify_file_sha256(&tmp_path, &entry.sha256).is_ok()
                         && std::fs::rename(&tmp_path, &target_path).is_ok()
@@ -233,7 +243,7 @@ fn run_download_loop(
             .call()
             .map_err(|e| format!("下载 {} 失败（网络错误）: {e}", entry.filename))?;
 
-        let tmp_path = models_dir.join(format!("{}.tmp", entry.filename));
+        let tmp_path = target_dir.join(format!("{}.tmp", entry.filename));
         let mut out_file = File::create(&tmp_path)
             .map_err(|e| format!("无法创建临时文件 {}: {e}", tmp_path.display()))?;
 
@@ -309,11 +319,30 @@ fn run_download_loop(
         std::fs::rename(&tmp_path, &target_path)
             .map_err(|e| format!("保存模型 {} 失败: {e}", target_path.display()))?;
 
+        if entry.role == "vc_voice" {
+            ensure_voice_sidecar(&target_path, &entry.name);
+        }
+
         base_downloaded += entry.bytes;
         completed_files += 1;
     }
 
     Ok(())
+}
+
+fn ensure_voice_sidecar(onnx_path: &std::path::Path, display_name: &str) {
+    let json_path = onnx_path.with_extension("json");
+    if json_path.is_file() {
+        return;
+    }
+    let meta = serde_json::json!({
+        "displayName": display_name,
+        "defaultPitch": 12.0,
+        "sampleRate": 40000,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&meta) {
+        let _ = std::fs::write(&json_path, text);
+    }
 }
 
 #[cfg(test)]
