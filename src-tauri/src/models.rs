@@ -59,7 +59,10 @@ impl ModelDownloader {
         std::thread::Builder::new()
             .name("voiceclean-model-dl".into())
             .spawn(move || {
-                let result = run_download_loop(&app, &dir_clone, &group_clone);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_download_loop(&app, &dir_clone, &group_clone)
+                }))
+                .unwrap_or_else(|_| Err("下载线程发生意外异常，请重试。".into()));
                 flag.store(false, Ordering::SeqCst);
                 match result {
                     Ok(()) => {
@@ -123,10 +126,23 @@ impl ModelDownloader {
     }
 }
 
+fn build_http_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .build();
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_connect(Some(std::time::Duration::from_secs(20)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
+        .build();
+    config.into()
+}
+
 fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Result<(), String> {
     std::fs::create_dir_all(models_dir)
         .map_err(|e| format!("无法创建模型目录 {}: {e}", models_dir.display()))?;
 
+    let agent = build_http_agent();
     let manifest = load_manifest_from_dir_or_embedded(models_dir);
     let targets: Vec<_> = manifest
         .models
@@ -166,7 +182,8 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Resu
             },
         );
 
-        let resp = ureq::get(&entry.url)
+        let resp = agent
+            .get(&entry.url)
             .header("User-Agent", "VoiceClean-Desktop")
             .call()
             .map_err(|e| format!("下载 {} 失败（网络错误）: {e}", entry.filename))?;
@@ -252,4 +269,20 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Resu
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_agent_uses_native_tls_without_panicking() {
+        let agent = build_http_agent();
+        // Verify HTTPS HEAD request succeeds with NativeTls (never panics on missing rustls)
+        let res = agent
+            .head("https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx")
+            .header("User-Agent", "VoiceClean-Test")
+            .call();
+        assert!(res.is_ok(), "HTTPS HEAD with NativeTls should succeed: {:?}", res.err());
+    }
 }

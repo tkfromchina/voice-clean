@@ -1105,7 +1105,11 @@ export const App: React.FC = () => {
                 主输出路由
                 {vbCableDetected && <span className="vc-pill-ok">VB-CABLE</span>}
               </label>
-              <span className="vc-row-sub">输出至虚拟声卡供语音软件使用</span>
+              <span className="vc-row-sub">
+                {vbCableDetected
+                  ? "输出至虚拟声卡供语音软件使用（不会播放到耳机）"
+                  : "未检测到虚拟声卡，已静默输出防回声；如需听自己请手动开启下方耳返"}
+              </span>
             </div>
             <select
               id="vc-output-select"
@@ -1113,7 +1117,7 @@ export const App: React.FC = () => {
               value={routing?.outputDeviceId ?? ""}
               onChange={(e) => handleRoutingPatch({ outputDeviceId: e.target.value || null })}
             >
-              {devices.outputs.length === 0 && <option value="">未检测到输出设备</option>}
+              <option value="">未路由（仅采集，不播放）</option>
               {devices.outputs.map((dev) => (
                 <option key={dev.id} value={dev.id}>
                   {dev.name}

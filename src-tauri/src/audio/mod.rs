@@ -251,7 +251,8 @@ impl AudioEngineManager {
         let telemetry = Arc::new(AtomicTelemetry::default());
         let devices = Self::list_devices_internal();
 
-        // Auto-select default input and VB-CABLE output if detected
+        // Auto-select default input and ONLY auto-select VB-CABLE (virtual cable) for primary output.
+        // Never auto-route to physical speakers/headphones to prevent unwanted self-monitoring/echo.
         let default_input = devices
             .inputs
             .iter()
@@ -262,8 +263,6 @@ impl AudioEngineManager {
             .outputs
             .iter()
             .find(|d| d.is_vb_cable)
-            .or_else(|| devices.outputs.iter().find(|d| d.is_default))
-            .or_else(|| devices.outputs.first())
             .map(|d| d.id.clone());
         let default_monitor = devices
             .outputs
@@ -496,6 +495,7 @@ impl AudioEngineManager {
             current.input_device_id != next.input_device_id
                 || current.output_device_id != next.output_device_id
                 || current.monitor_device_id != next.monitor_device_id
+                || current.monitor_enabled != next.monitor_enabled
         };
 
         *self.routing.lock().unwrap() = next.clone();
