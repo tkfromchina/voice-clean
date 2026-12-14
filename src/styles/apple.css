@@ -342,7 +342,7 @@ body {
 .vc-card {
   background: var(--bg-cell);
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .vc-section-header {
@@ -864,6 +864,86 @@ body {
 
 .vc-vp-body--divided {
   border-bottom: 0.5px solid var(--separator);
+}
+
+/* ---------- Hover / Focus Info Tooltip (Apple HIG Popover Style) ---------- */
+.vc-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.vc-tip-trigger {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--label-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+  opacity: 0.72;
+  transition: color var(--dur-fast) ease, opacity var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.vc-tip-trigger:hover,
+.vc-tip-trigger:focus-visible {
+  color: var(--accent-text);
+  background: var(--fill-2);
+  opacity: 1;
+}
+
+.vc-tip-bubble {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 0;
+  width: max-content;
+  max-width: 240px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--separator);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  color: var(--label);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.45;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+  z-index: 40;
+}
+
+.vc-tip--center .vc-tip-bubble {
+  left: 50%;
+  transform: translate(-50%, 3px);
+}
+
+.vc-tip--right .vc-tip-bubble {
+  left: auto;
+  right: 0;
+}
+
+.vc-tip:hover .vc-tip-bubble,
+.vc-tip:focus-within .vc-tip-bubble {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.vc-tip--center:hover .vc-tip-bubble,
+.vc-tip--center:focus-within .vc-tip-bubble {
+  transform: translate(-50%, 0);
+}
+
+.vc-card > .vc-drawer-trigger {
+  border-radius: var(--radius-lg);
 }
 
 @media (prefers-contrast: more) {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeaderStatusBar } from "./components/HeaderStatusBar";
+import { InfoTip } from "./components/InfoTip";
 import {
   ArrowDownCircleIcon,
   ChevronIcon,
@@ -654,6 +655,28 @@ export const App: React.FC = () => {
           >
             {MODE_OPTIONS.map((opt) => {
               const selected = engine?.mode === opt.id;
+              const modeTip =
+                opt.id === "original_dsp"
+                  ? "48kHz 纯净 DSP 调音（高通 / 噪声门 / EQ / -1.5 dBFS 限幅），零重采样、超低延迟"
+                  : opt.id === "voice_isolate"
+                    ? engine?.aiReady
+                      ? slowStats.vadActive
+                        ? `仅留我声运行中 · Silero VAD 语音活跃 · AI 耗时 ${slowStats.aiFrameMs.toFixed(1)} ms`
+                        : "仅留我声运行中 · Silero VAD 静音休眠省电（下游推理已暂停）"
+                      : !modelsStatus?.allReady
+                        ? "AI 模型尚未下载，当前已平滑降级为 48kHz 纯净 DSP 直通，下载后自动生效"
+                        : !profileInfo?.exists
+                          ? "尚未完成个人声纹建档，当前已平滑降级为 DSP 直通，录制 6 秒声纹后即可过滤他人人声"
+                          : "正在后台加载 V2 AI 模型（Silero VAD + GTCRN + VoxLock），加载完成前保持平滑直通"
+                    : engine?.vcReady
+                      ? `自然女声运行中 · ${engine.vcBackend} · 单帧 ${slowStats.vcFrameMs.toFixed(1)} ms${engine.vcParams.withIsolation && engine.aiReady ? " · 已先滤室友" : ""}`
+                      : !modelsStatus?.v3Ready
+                        ? "RVC 基础引擎（ContentVec + RMVPE）尚未下载，当前保持平滑直通"
+                        : !engine?.vcParams.selectedVoice
+                          ? "请导入或选择一个 RVC v2 女声 .onnx 音色模型以开启实时变声"
+                          : engine?.vcError
+                            ? `变声引擎待机：${engine.vcError}`
+                            : "正在后台加载 RVC v2 变声引擎，加载完成前保持平滑直通";
               return (
                 <button
                   key={opt.id}
@@ -661,6 +684,7 @@ export const App: React.FC = () => {
                   role="radio"
                   aria-checked={selected}
                   tabIndex={selected ? 0 : -1}
+                  title={modeTip}
                   onClick={() => void handleModeChange(opt.id)}
                 >
                   {opt.label}
@@ -669,33 +693,6 @@ export const App: React.FC = () => {
             })}
           </div>
         </section>
-
-        {engine?.mode === "voice_isolate" && (
-          <p className="vc-mode-hint">
-            {engine.aiReady
-              ? slowStats.vadActive
-                ? `仅留我声运行中 · Silero VAD 语音活跃 · AI 耗时 ${slowStats.aiFrameMs.toFixed(1)} ms`
-                : "仅留我声运行中 · Silero VAD 静音休眠省电（下游推理已暂停）"
-              : !modelsStatus?.allReady
-                ? "AI 模型尚未下载，当前已平滑降级为 48kHz 纯净 DSP 直通，下载后自动生效。"
-                : !profileInfo?.exists
-                  ? "尚未完成个人声纹建档，当前已平滑降级为 DSP 直通，录制 6 秒声纹后即可过滤他人人声。"
-                  : "正在后台加载 V2 AI 模型（Silero VAD + GTCRN + VoxLock），加载完成前保持平滑直通..."}
-          </p>
-        )}
-        {engine?.mode === "natural_female" && (
-          <p className="vc-mode-hint">
-            {engine.vcReady
-              ? `自然女声运行中 · ${engine.vcBackend} · 单帧 ${slowStats.vcFrameMs.toFixed(1)} ms${engine.vcParams.withIsolation && engine.aiReady ? " · 已先滤室友" : ""}`
-              : !modelsStatus?.v3Ready
-                ? "RVC 基础引擎（ContentVec + RMVPE）尚未下载，当前保持平滑直通。"
-                : !engine.vcParams.selectedVoice
-                  ? "请导入或选择一个 RVC v2 女声 .onnx 音色模型以开启实时变声。"
-                  : engine.vcError
-                    ? `变声引擎待机：${engine.vcError}`
-                    : "正在后台加载 RVC v2 变声引擎，加载完成前保持平滑直通..."}
-          </p>
-        )}
 
         {/* 2a. V3 Natural Female Voice Conversion Card (shown when natural_female is active) */}
         {engine?.mode === "natural_female" && (
@@ -719,9 +716,9 @@ export const App: React.FC = () => {
                       <span className="vc-row-title">
                         RVC 基础引擎
                         <span className="vc-pill-warn">未下载</span>
-                      </span>
-                      <span className="vc-row-sub">
-                        ContentVec 768 + RMVPE 音高提取（共 {formatMb(modelsStatus.v3TotalBytes)}）
+                        <InfoTip
+                          text={`ContentVec 768 + RMVPE 音高提取（共 ${formatMb(modelsStatus.v3TotalBytes)}），下载后即可启用实时变声`}
+                        />
                       </span>
                     </div>
                     <button
@@ -770,10 +767,8 @@ export const App: React.FC = () => {
                   <label htmlFor="vc-voice-select" className="vc-row-title">
                     女声音色模型（.onnx）
                     {modelsStatus?.v3Ready && <span className="vc-pill-ok">基础引擎就绪</span>}
+                    <InfoTip text="加载时自动校验 ONNX 张量接口，支持同名 .json 预设升调与采样率" />
                   </label>
-                  <span className="vc-row-sub">
-                    加载时自动校验 ONNX 张量接口，支持同名 .json 预设升调与采样率
-                  </span>
                 </div>
 
                 <div className="vc-voice-toolbar">
@@ -890,11 +885,15 @@ export const App: React.FC = () => {
               {/* Roommate Isolation Chaining Switch (Hard ordering: always isolate BEFORE VC) */}
               <div className="vc-row">
                 <div className="vc-row-label">
-                  <span className="vc-row-title">同时开启滤室友声纹隔离</span>
-                  <span className="vc-row-sub">
-                    {profileInfo?.exists
-                      ? "先过滤室友与底噪，再执行女声变声，避免杂音变电音"
-                      : "需先在下方完成 6 秒个人声纹建档后生效"}
+                  <span className="vc-row-title">
+                    同时开启滤室友声纹隔离
+                    <InfoTip
+                      text={
+                        profileInfo?.exists
+                          ? "先过滤室友与底噪，再执行女声变声，避免杂音变电音"
+                          : "需先在下方完成 6 秒个人声纹建档后生效"
+                      }
+                    />
                   </span>
                 </div>
                 <button
@@ -921,9 +920,9 @@ export const App: React.FC = () => {
                   <span className="vc-row-title">
                     V2 人声隔离模型包
                     <span className="vc-pill-warn">未下载</span>
-                  </span>
-                  <span className="vc-row-sub">
-                    Silero VAD + GTCRN + VoxLock INT8（共 {formatMb(modelsStatus.totalBytes)}，纯本地 CPU 推理）
+                    <InfoTip
+                      text={`Silero VAD + GTCRN + VoxLock INT8（共 ${formatMb(modelsStatus.totalBytes)}，纯本地 CPU 推理）`}
+                    />
                   </span>
                 </div>
                 <button
@@ -999,14 +998,15 @@ export const App: React.FC = () => {
                   ) : (
                     <span className="vc-pill-vad">未建档</span>
                   )}
+                  <InfoTip
+                    text={
+                      profileInfo?.exists
+                        ? `已保存最清晰 3 秒声纹（${profileInfo.rmsDb.toFixed(1)} dBFS），用于锁住本人人声并过滤室友`
+                        : "自然朗读 6 秒，自动截取能量最稳定的 3 秒样本用于过滤房间他人声音"
+                    }
+                  />
                 </span>
-                <span className="vc-row-sub">
-                  {isRecording
-                    ? recording.message
-                    : profileInfo?.exists
-                      ? `已保存最清晰 3 秒声纹（${profileInfo.rmsDb.toFixed(1)} dBFS），用于锁住本人人声`
-                      : "自然朗读 6 秒，自动截取能量最稳定的 3 秒样本过滤室友声音"}
-                </span>
+                {isRecording && <span className="vc-row-sub">{recording.message}</span>}
               </div>
             </div>
 
@@ -1095,9 +1095,9 @@ export const App: React.FC = () => {
 
           <div className="vc-row">
             <div className="vc-row-label">
-              <span className="vc-row-title">GTCRN 流式去底噪</span>
-              <span className="vc-row-sub">
-                超轻量 16kHz CPU 去底噪，仅在「仅留我声」模式下生效
+              <span className="vc-row-title">
+                GTCRN 流式去底噪
+                <InfoTip text="超轻量 16kHz CPU 去底噪，仅在「仅留我声」模式下生效" />
               </span>
             </div>
             <button
@@ -1141,13 +1141,15 @@ export const App: React.FC = () => {
                   ) : (
                     <span className="vc-pill-warn">未安装</span>
                   )}
-                </span>
-                <span className="vc-row-sub">
-                  {virtualMic?.installed
-                    ? virtualMic.isSystemDefaultMic
-                      ? "微信 / Discord / 游戏已自动接入 VoiceClean 净化通道（<0.1% CPU）"
-                      : "点右侧按钮一键设为系统默认麦，所有软件自动走 VoiceClean 通道"
-                    : "微软 WHQL 认证内核虚拟声卡（<0.1% CPU / <2ms），点一下自动装好"}
+                  <InfoTip
+                    text={
+                      virtualMic?.installed
+                        ? virtualMic.isSystemDefaultMic
+                          ? "微信 / Discord / 游戏已自动接入 VoiceClean 净化通道（<0.1% CPU）"
+                          : "点右侧按钮一键设为系统默认麦，所有软件自动走 VoiceClean 通道"
+                        : "微软 WHQL 认证内核虚拟声卡（<0.1% CPU / <2ms），点一下自动装好"
+                    }
+                  />
                 </span>
               </div>
 
@@ -1185,8 +1187,8 @@ export const App: React.FC = () => {
             <div className="vc-row-label">
               <label htmlFor="vc-input-select" className="vc-row-title">
                 输入麦克风
+                <InfoTip text="48kHz 低延迟采集（选择你的实体麦克风，如 BOYA CastMic G30）" />
               </label>
-              <span className="vc-row-sub">48kHz 低延迟采集</span>
             </div>
             <select
               id="vc-input-select"
@@ -1208,12 +1210,14 @@ export const App: React.FC = () => {
               <label htmlFor="vc-output-select" className="vc-row-title">
                 主输出路由
                 {vbCableDetected && <span className="vc-pill-ok">VB-CABLE</span>}
+                <InfoTip
+                  text={
+                    vbCableDetected
+                      ? "输出至虚拟声卡供语音软件使用（不会播放到耳机）"
+                      : "未检测到虚拟声卡，已静默输出防回声；如需听自己请手动开启下方耳返"
+                  }
+                />
               </label>
-              <span className="vc-row-sub">
-                {vbCableDetected
-                  ? "输出至虚拟声卡供语音软件使用（不会播放到耳机）"
-                  : "未检测到虚拟声卡，已静默输出防回声；如需听自己请手动开启下方耳返"}
-              </span>
             </div>
             <select
               id="vc-output-select"
@@ -1235,8 +1239,8 @@ export const App: React.FC = () => {
               <span className="vc-row-title">
                 <HeadphonesIcon size={15} />
                 实时耳返试听
+                <InfoTip text="默认关闭防啸叫，开启前请佩戴耳机" />
               </span>
-              <span className="vc-row-sub">默认关闭防啸叫，开启前请佩戴耳机</span>
             </div>
             <button
               type="button"
@@ -1292,8 +1296,10 @@ export const App: React.FC = () => {
             <div className="vc-drawer-body">
               <div className="vc-row vc-row--flush">
                 <div className="vc-row-label">
-                  <span className="vc-row-title">80Hz 高通滤波</span>
-                  <span className="vc-row-sub">切除电源嗡嗡声与桌面震动</span>
+                  <span className="vc-row-title">
+                    80Hz 高通滤波
+                    <InfoTip text="切除电源嗡嗡声与桌面震动" />
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1305,10 +1311,12 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              <div className="vc-row" style={{ padding: 0, minHeight: 34 }}>
+              <div className="vc-row vc-row--flush">
                 <div className="vc-row-label">
-                  <span className="vc-row-title">平滑噪声门</span>
-                  <span className="vc-row-sub">带 6dB 迟滞，避免吞字与底噪闪烁</span>
+                  <span className="vc-row-title">
+                    平滑噪声门
+                    <InfoTip text="带 6dB 迟滞，避免吞字与底噪闪烁" />
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1397,10 +1405,12 @@ export const App: React.FC = () => {
                 </div>
               ))}
 
-              <div className="vc-row" style={{ padding: 0, minHeight: 34 }}>
+              <div className="vc-row vc-row--flush">
                 <div className="vc-row-label">
-                  <span className="vc-row-title">防炸麦硬限幅（-1.5 dBFS）</span>
-                  <span className="vc-row-sub">软削波过渡 + 严格峰值封顶</span>
+                  <span className="vc-row-title">
+                    防炸麦硬限幅（-1.5 dBFS）
+                    <InfoTip text="软削波过渡 + 严格峰值封顶，防止大喊爆音" />
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1412,10 +1422,12 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              <div className="vc-row" style={{ padding: 0, minHeight: 34 }}>
+              <div className="vc-row vc-row--flush">
                 <div className="vc-row-label">
-                  <span className="vc-row-title">开机静默自启</span>
-                  <span className="vc-row-sub">启动后最小化至系统托盘运行</span>
+                  <span className="vc-row-title">
+                    开机静默自启
+                    <InfoTip text="启动后最小化至系统托盘运行" />
+                  </span>
                 </div>
                 <button
                   type="button"
