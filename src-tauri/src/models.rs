@@ -41,6 +41,7 @@ impl ModelDownloader {
         &self,
         app: AppHandle,
         models_dir: PathBuf,
+        bundled_res_dir: Option<PathBuf>,
         group: String,
         on_finished: impl FnOnce() + Send + 'static,
     ) -> Result<ModelsStatusSnapshot, String> {
@@ -60,7 +61,7 @@ impl ModelDownloader {
             .name("voiceclean-model-dl".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_download_loop(&app, &dir_clone, &group_clone)
+                    run_download_loop(&app, &dir_clone, bundled_res_dir.as_deref(), &group_clone)
                 }))
                 .unwrap_or_else(|_| Err("下载线程发生意外异常，请重试。".into()));
                 flag.store(false, Ordering::SeqCst);
@@ -68,7 +69,12 @@ impl ModelDownloader {
                     Ok(()) => {
                         on_finished();
                         let snap = check_models_status(&dir_clone);
-                        let (total_b, done_msg) = if group_clone == "v3" {
+                        let (total_b, done_msg) = if group_clone == "all" {
+                            (
+                                snap.total_bytes + snap.v3_total_bytes,
+                                "全部 V2 + V3 AI 引擎已就绪并保存至所选磁盘目录",
+                            )
+                        } else if group_clone == "v3" {
                             (
                                 snap.v3_total_bytes,
                                 "V3 RVC 基础引擎（ContentVec + RMVPE）已就绪并通过 SHA256 校验",
@@ -82,7 +88,7 @@ impl ModelDownloader {
                         let count = snap
                             .models
                             .iter()
-                            .filter(|m| m.group == group_clone)
+                            .filter(|m| group_clone == "all" || m.group == group_clone)
                             .count();
                         let _ = app.emit(
                             "model-download-progress",
@@ -138,7 +144,12 @@ pub fn build_http_agent() -> ureq::Agent {
     config.into()
 }
 
-fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Result<(), String> {
+fn run_download_loop(
+    app: &AppHandle,
+    models_dir: &PathBuf,
+    bundled_res_dir: Option<&std::path::Path>,
+    group: &str,
+) -> Result<(), String> {
     std::fs::create_dir_all(models_dir)
         .map_err(|e| format!("无法创建模型目录 {}: {e}", models_dir.display()))?;
 
@@ -147,7 +158,7 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Resu
     let targets: Vec<_> = manifest
         .models
         .into_iter()
-        .filter(|m| m.group == group)
+        .filter(|m| group == "all" || m.group == group)
         .collect();
     let total_bytes: u64 = targets.iter().map(|m| m.bytes).sum();
     let total_files = targets.len();
@@ -163,6 +174,40 @@ fn run_download_loop(app: &AppHandle, models_dir: &PathBuf, group: &str) -> Resu
                     base_downloaded += entry.bytes;
                     completed_files += 1;
                     continue;
+                }
+            }
+        }
+
+        // Fast path: if this model is bundled inside the installer package, copy locally (zero download!)
+        if let Some(res_dir) = bundled_res_dir {
+            let bundled_path = res_dir.join("models").join(&entry.filename);
+            if let Ok(meta) = std::fs::metadata(&bundled_path) {
+                if meta.is_file() && meta.len() == entry.bytes {
+                    let _ = app.emit(
+                        "model-download-progress",
+                        ModelDownloadProgress {
+                            group: group.to_string(),
+                            phase: "downloading".into(),
+                            current_model: entry.name.clone(),
+                            completed_files,
+                            total_files,
+                            downloaded_bytes: base_downloaded,
+                            total_bytes,
+                            percent: (base_downloaded as f32 / total_bytes.max(1) as f32 * 100.0)
+                                .min(99.0),
+                            message: format!("正在释放内置引擎 {}...", entry.name),
+                        },
+                    );
+                    let tmp_path = models_dir.join(format!("{}.tmp", entry.filename));
+                    if std::fs::copy(&bundled_path, &tmp_path).is_ok()
+                        && verify_file_sha256(&tmp_path, &entry.sha256).is_ok()
+                        && std::fs::rename(&tmp_path, &target_path).is_ok()
+                    {
+                        base_downloaded += entry.bytes;
+                        completed_files += 1;
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&tmp_path);
                 }
             }
         }

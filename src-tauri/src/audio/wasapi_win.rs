@@ -301,10 +301,12 @@ fn run_wasapi_session(
             .store(sample_rate as u32, Ordering::Relaxed);
         let mut pipeline = AudioPipeline::new(sample_rate, initial_dsp);
         pipeline.set_mode(*controls.mode.lock().unwrap());
+        let models_dir = controls.models_dir();
+        let profile_path = controls.profile_path();
         let isolator = RealtimeVoiceIsolator::spawn(
             sample_rate as u32,
-            &controls.models_dir,
-            &controls.profile_path,
+            &models_dir,
+            &profile_path,
             controls.v2_shared.clone(),
         );
         pipeline.set_isolation_engine(Box::new(isolator));
@@ -312,7 +314,7 @@ fn run_wasapi_session(
         let (voice_path, voice_sr) = controls.resolved_voice_selection();
         let converter = RealtimeRvcConverter::spawn(
             sample_rate as u32,
-            &controls.models_dir,
+            &models_dir,
             voice_path,
             voice_sr,
             controls.v3_shared.clone(),

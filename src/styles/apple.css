@@ -946,6 +946,19 @@ body {
   border-radius: var(--radius-lg);
 }
 
+.vc-path-chip {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--label);
+  background: var(--fill-2);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
 @media (prefers-contrast: more) {
   :root {
     --label-2: rgba(40, 40, 45, 0.88);

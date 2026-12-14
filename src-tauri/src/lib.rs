@@ -1,5 +1,6 @@
 mod audio;
 mod models;
+mod storage;
 mod tray;
 
 use audio::{
@@ -13,6 +14,9 @@ use audio_core::dsp::DspConfig;
 use base64::Engine as _;
 use models::ModelDownloader;
 use std::path::PathBuf;
+use storage::{
+    load_storage_config, resolve_bundled_resources_dir, save_storage_config, StorageConfig,
+};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -27,12 +31,60 @@ fn get_virtual_mic_status(engine: State<'_, AudioEngineManager>) -> VirtualMicSt
 }
 
 #[tauri::command]
+fn get_storage_config(app: AppHandle) -> StorageConfig {
+    load_storage_config(&app)
+}
+
+#[tauri::command]
+fn pick_storage_dir(app: AppHandle) -> Option<String> {
+    let current = load_storage_config(&app);
+    let mut dialog = rfd::FileDialog::new().set_title("选择 VoiceClean 引擎与数据存储目录（推荐 D 盘）");
+    let cur_path = PathBuf::from(&current.data_dir);
+    if cur_path.is_dir() {
+        dialog = dialog.set_directory(&cur_path);
+    }
+    dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn confirm_storage_dir(
+    app: AppHandle,
+    dir: String,
+    engine: State<'_, AudioEngineManager>,
+    downloader: State<'_, ModelDownloader>,
+) -> Result<StorageConfig, String> {
+    let trimmed = dir.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("存储目录路径不能为空。".into());
+    }
+    let cfg = StorageConfig {
+        data_dir: trimmed.clone(),
+        confirmed_by_user: true,
+    };
+    save_storage_config(&app, &cfg)?;
+    let _ = engine.set_data_dir(PathBuf::from(&trimmed))?;
+
+    // Immediately unpack bundled models and auto-download all remaining V2 + V3 engines into chosen dir
+    let models_dir = engine.models_dir();
+    let bundled = resolve_bundled_resources_dir(&app);
+    let app_for_reload = app.clone();
+    let _ = downloader.download_missing_models(app, models_dir, bundled, "all".into(), move || {
+        let eng = app_for_reload.state::<AudioEngineManager>();
+        let snap = eng.reload_ai_engine();
+        let _ = app_for_reload.emit("engine-state-changed", snap);
+    });
+
+    Ok(cfg)
+}
+
+#[tauri::command]
 async fn install_virtual_mic(
     app: AppHandle,
 ) -> Result<(String, EngineSnapshot), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let bundled = resolve_bundled_resources_dir(&app);
         let eng = app.state::<AudioEngineManager>();
-        eng.install_and_bind_virtual_mic()
+        eng.install_and_bind_virtual_mic(bundled.as_deref())
     })
     .await
     .map_err(|e| format!("安装任务异常中断: {e}"))?
@@ -102,8 +154,9 @@ fn download_models(
     downloader: State<'_, ModelDownloader>,
 ) -> Result<ModelsStatusSnapshot, String> {
     let models_dir = engine.models_dir();
+    let bundled = resolve_bundled_resources_dir(&app);
     let app_for_reload = app.clone();
-    downloader.download_missing_models(app, models_dir, "v2".into(), move || {
+    downloader.download_missing_models(app, models_dir, bundled, "v2".into(), move || {
         let eng = app_for_reload.state::<AudioEngineManager>();
         let snap = eng.reload_ai_engine();
         let _ = app_for_reload.emit("engine-state-changed", snap);
@@ -117,8 +170,25 @@ fn download_v3_models(
     downloader: State<'_, ModelDownloader>,
 ) -> Result<ModelsStatusSnapshot, String> {
     let models_dir = engine.models_dir();
+    let bundled = resolve_bundled_resources_dir(&app);
     let app_for_reload = app.clone();
-    downloader.download_missing_models(app, models_dir, "v3".into(), move || {
+    downloader.download_missing_models(app, models_dir, bundled, "v3".into(), move || {
+        let eng = app_for_reload.state::<AudioEngineManager>();
+        let snap = eng.reload_ai_engine();
+        let _ = app_for_reload.emit("engine-state-changed", snap);
+    })
+}
+
+#[tauri::command]
+fn download_all_models(
+    app: AppHandle,
+    engine: State<'_, AudioEngineManager>,
+    downloader: State<'_, ModelDownloader>,
+) -> Result<ModelsStatusSnapshot, String> {
+    let models_dir = engine.models_dir();
+    let bundled = resolve_bundled_resources_dir(&app);
+    let app_for_reload = app.clone();
+    downloader.download_missing_models(app, models_dir, bundled, "all".into(), move || {
         let eng = app_for_reload.state::<AudioEngineManager>();
         let snap = eng.reload_ai_engine();
         let _ = app_for_reload.emit("engine-state-changed", snap);
@@ -236,12 +306,6 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
     launcher.is_enabled().map_err(|e| e.to_string())
 }
 
-fn resolve_app_data_dir(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("voice-clean"))
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -256,7 +320,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ModelDownloader::default())
         .setup(|app| {
-            let data_dir = resolve_app_data_dir(app.handle());
+            let storage_cfg = load_storage_config(app.handle());
+            let data_dir = PathBuf::from(&storage_cfg.data_dir);
             app.manage(AudioEngineManager::new(data_dir));
             tray::setup_tray(app.handle())?;
             // Support silent autostart to tray when launched with --silent
@@ -276,6 +341,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_devices,
+            get_storage_config,
+            pick_storage_dir,
+            confirm_storage_dir,
             get_virtual_mic_status,
             install_virtual_mic,
             set_virtual_mic_default,
@@ -291,6 +359,7 @@ pub fn run() {
             get_models_status,
             download_models,
             download_v3_models,
+            download_all_models,
             list_voice_models,
             pick_and_import_voice_model,
             open_voices_dir,

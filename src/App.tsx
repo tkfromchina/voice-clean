@@ -16,12 +16,14 @@ import {
 import {
   cancelProfileRecording,
   checkForAppUpdate,
+  confirmStorageDirectory,
   fetchAppVersion,
   fetchAutostart,
   fetchDevices,
   fetchEngineState,
   fetchModelsStatus,
   fetchRecordingStatus,
+  fetchStorageConfig,
   fetchVirtualMicStatus,
   fetchVoiceModels,
   fetchVoiceProfileAudio,
@@ -30,9 +32,11 @@ import {
   isTauriRuntime,
   openVoicesDirectory,
   pickAndImportVoiceModel,
+  pickStorageDirectory,
   relaunchApp,
   restorePhysicalMicAsDefault,
   setVirtualMicAsDefault,
+  startAllModelsDownload,
   startModelsDownload,
   startProfileRecording,
   startV3ModelsDownload,
@@ -56,6 +60,7 @@ import type {
   ModelsStatusSnapshot,
   ProcessingMode,
   RecordingStatusSnapshot,
+  StorageConfig,
   TelemetrySnapshot,
   UpdateState,
   VcQualityPreset,
@@ -90,6 +95,10 @@ export const App: React.FC = () => {
   const appVersionRef = useRef<string>("…");
   const [engine, setEngine] = useState<EngineSnapshot | null>(null);
   const [devices, setDevices] = useState<AudioDevicesSnapshot>({ inputs: [], outputs: [] });
+  const [storageCfg, setStorageCfg] = useState<StorageConfig | null>(null);
+  const [storageDraftDir, setStorageDraftDir] = useState<string>("D:\\VoiceCleanData");
+  const [storageBusy, setStorageBusy] = useState<boolean>(false);
+  const autoSyncedRef = useRef<boolean>(false);
   const [virtualMic, setVirtualMic] = useState<VirtualMicStatus | null>(null);
   const [vmicBusy, setVmicBusy] = useState<boolean>(false);
   const [vmicMessage, setVmicMessage] = useState<string | null>(null);
@@ -193,7 +202,7 @@ export const App: React.FC = () => {
     let active = true;
     (async () => {
       try {
-        const [ver, eng, devs, auto, mStatus, pInfo, voices, vmic] = await Promise.all([
+        const [ver, eng, devs, auto, mStatus, pInfo, voices, vmic, sCfg] = await Promise.all([
           fetchAppVersion(),
           fetchEngineState(),
           fetchDevices(),
@@ -202,6 +211,7 @@ export const App: React.FC = () => {
           fetchVoiceProfileInfo(),
           fetchVoiceModels(),
           fetchVirtualMicStatus(),
+          fetchStorageConfig(),
         ]);
         if (!active) return;
         appVersionRef.current = ver;
@@ -213,6 +223,22 @@ export const App: React.FC = () => {
         setProfileInfo(pInfo);
         setVoiceModels(voices);
         setVirtualMic(vmic);
+        setStorageCfg(sCfg);
+        setStorageDraftDir(sCfg.dataDir);
+
+        // If user already confirmed their D-drive storage dir and any V2/V3 engines are missing,
+        // automatically unpack bundled assets & download remaining engines in background
+        if (
+          isTauriRuntime() &&
+          sCfg.confirmedByUser &&
+          (!mStatus.allReady || !mStatus.v3Ready) &&
+          !autoSyncedRef.current
+        ) {
+          autoSyncedRef.current = true;
+          void startAllModelsDownload().catch((err) => {
+            setDownloadError(errMsg(err));
+          });
+        }
       } catch (err) {
         if (!active) return;
         setActionError(`初始化音频引擎失败：${errMsg(err)}`);
@@ -565,6 +591,54 @@ export const App: React.FC = () => {
     }
   };
 
+  const handlePickStorageDir = async () => {
+    try {
+      setActionError(null);
+      const picked = await pickStorageDirectory();
+      if (picked) {
+        setStorageDraftDir(picked);
+        if (storageCfg?.confirmedByUser) {
+          // If already confirmed before, apply immediately and sync engines
+          setStorageBusy(true);
+          const next = await confirmStorageDirectory(picked);
+          setStorageCfg(next);
+          await refreshV2Status();
+        }
+      }
+    } catch (err) {
+      setActionError(`选择存储目录失败：${errMsg(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleConfirmStorageDir = async () => {
+    setStorageBusy(true);
+    setActionError(null);
+    setDownloadError(null);
+    try {
+      const next = await confirmStorageDirectory(storageDraftDir);
+      setStorageCfg(next);
+      autoSyncedRef.current = true;
+      setDownloadProgress({
+        group: "all",
+        phase: "starting",
+        currentModel: "",
+        completedFiles: 0,
+        totalFiles: 6,
+        downloadedBytes: 0,
+        totalBytes: (modelsStatus?.totalBytes ?? 81_822_893) + (modelsStatus?.v3TotalBytes ?? 739_431_565),
+        percent: 2,
+        message: "正在释放内置引擎并自动下载其余全部 AI 引擎至所选目录...",
+      });
+      await refreshV2Status();
+    } catch (err) {
+      setActionError(`保存存储目录失败：${errMsg(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
   const handleInstallVirtualMic = async () => {
     setVmicBusy(true);
     setVmicMessage(null);
@@ -643,6 +717,74 @@ export const App: React.FC = () => {
               关闭
             </button>
           </div>
+        )}
+
+        {/* First-run / post-update Storage Folder Prompt (defaults to D:\VoiceCleanData, zero C-drive bloat) */}
+        {storageCfg && !storageCfg.confirmedByUser && (
+          <section className="vc-card" aria-label="选择引擎与数据存储位置">
+            <div className="vc-vp-body">
+              <div className="vc-vp-header">
+                <div className="vc-row-label">
+                  <span className="vc-row-title">
+                    选择引擎与数据存储位置
+                    <span className="vc-pill-ok">默认 D 盘</span>
+                    <InfoTip text="所有 AI 引擎模型、声纹样本与女声音色都将保存在此目录，不占用 C 盘空间" />
+                  </span>
+                </div>
+              </div>
+              <div className="vc-path-chip" title={storageDraftDir}>
+                {storageDraftDir}
+              </div>
+              <div className="vc-vp-actions">
+                <button
+                  type="button"
+                  className="vc-btn vc-btn--tinted"
+                  disabled={storageBusy}
+                  onClick={() => void handlePickStorageDir()}
+                >
+                  <FolderIcon size={13} />
+                  更改文件夹
+                </button>
+                <button
+                  type="button"
+                  className="vc-btn vc-btn--prominent"
+                  disabled={storageBusy}
+                  onClick={() => void handleConfirmStorageDir()}
+                >
+                  <ArrowDownCircleIcon size={14} />
+                  {storageBusy ? "初始化中..." : "确认并自动部署全部引擎"}
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Global Auto-Sync Progress Banner when deploying all engines (group === "all") */}
+        {isDownloadingModels && downloadProgress?.group === "all" && (
+          <section className="vc-card" aria-label="全部引擎自动部署进度">
+            <div className="vc-vp-body">
+              <div className="vc-vp-header">
+                <span className="vc-row-title">
+                  正在自动部署全部 AI 引擎
+                  <span className="vc-pill-vad">{Math.round(downloadProgress.percent)}%</span>
+                </span>
+              </div>
+              <div
+                className="vc-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(downloadProgress.percent)}
+                aria-label="全部引擎部署进度"
+              >
+                <div
+                  className="vc-progress-fill"
+                  style={{ width: `${Math.min(100, Math.max(2, downloadProgress.percent))}%` }}
+                />
+              </div>
+              <span className="vc-inline-note">{downloadProgress.message}</span>
+            </div>
+          </section>
         )}
 
         {/* 2. Three-Segment Mode Switcher (Apple HIG RadioGroup + Arrow Key Navigation) */}
@@ -1438,6 +1580,26 @@ export const App: React.FC = () => {
                   onClick={handleToggleAutostart}
                 />
               </div>
+
+              {storageCfg && (
+                <div className="vc-row vc-row--flush">
+                  <div className="vc-row-label">
+                    <span className="vc-row-title">
+                      引擎与数据目录
+                      <InfoTip text={`当前存储位置：${storageCfg.dataDir}（所有模型与声纹均放于此，避免占用 C 盘）`} />
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="vc-btn vc-btn--tinted vc-btn--compact"
+                    disabled={storageBusy}
+                    onClick={() => void handlePickStorageDir()}
+                  >
+                    <FolderIcon size={13} />
+                    更改目录
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

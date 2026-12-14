@@ -181,13 +181,12 @@ pub struct SharedControls {
     pub v2_shared: Arc<V2SharedState>,
     pub v3_shared: Arc<V3SharedState>,
     pub vc_params: Mutex<VcRuntimeParams>,
-    pub models_dir: PathBuf,
-    pub voices_dir: PathBuf,
-    pub profile_path: PathBuf,
+    pub data_dir: Mutex<PathBuf>,
 }
 
 impl SharedControls {
-    pub fn new(models_dir: PathBuf, voices_dir: PathBuf, profile_path: PathBuf) -> Self {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let profile_path = data_dir.join(VOICE_PROFILE_FILENAME);
         let mut vc_params = VcRuntimeParams::default();
         vc_params.with_isolation = profile_path.is_file();
         let v3_shared = Arc::new(V3SharedState::default());
@@ -205,22 +204,37 @@ impl SharedControls {
             v2_shared: Arc::new(V2SharedState::default()),
             v3_shared,
             vc_params: Mutex::new(vc_params),
-            models_dir,
-            voices_dir,
-            profile_path,
+            data_dir: Mutex::new(data_dir),
         }
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.lock().unwrap().clone()
+    }
+
+    pub fn models_dir(&self) -> PathBuf {
+        self.data_dir().join("models")
+    }
+
+    pub fn voices_dir(&self) -> PathBuf {
+        self.models_dir().join("voices")
+    }
+
+    pub fn profile_path(&self) -> PathBuf {
+        self.data_dir().join(VOICE_PROFILE_FILENAME)
+    }
+
     pub fn resolved_voice_selection(&self) -> (Option<PathBuf>, u32) {
+        let voices_dir = self.voices_dir();
         let params = self.vc_params.lock().unwrap();
         let Some(ref filename) = params.selected_voice else {
             return (None, 40_000);
         };
-        let path = self.voices_dir.join(filename);
+        let path = voices_dir.join(filename);
         if !path.is_file() {
             return (None, 40_000);
         }
-        let sr = scan_voice_models(&self.voices_dir)
+        let sr = scan_voice_models(&voices_dir)
             .into_iter()
             .find(|v| &v.filename == filename)
             .map(|v| v.sample_rate)
@@ -245,12 +259,10 @@ pub struct AudioEngineManager {
 
 impl AudioEngineManager {
     pub fn new(app_data_dir: PathBuf) -> Self {
-        let models_dir = app_data_dir.join("models");
-        let voices_dir = models_dir.join("voices");
-        let profile_path = app_data_dir.join(VOICE_PROFILE_FILENAME);
+        let voices_dir = app_data_dir.join("models").join("voices");
         let _ = std::fs::create_dir_all(&voices_dir);
 
-        let controls = Arc::new(SharedControls::new(models_dir, voices_dir, profile_path));
+        let controls = Arc::new(SharedControls::new(app_data_dir));
         let telemetry = Arc::new(AtomicTelemetry::default());
         let devices = Self::list_devices_internal();
 
@@ -306,20 +318,31 @@ impl AudioEngineManager {
         }
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.controls.data_dir()
+    }
+
+    pub fn set_data_dir(&self, new_dir: PathBuf) -> Result<EngineSnapshot, String> {
+        std::fs::create_dir_all(new_dir.join("models").join("voices"))
+            .map_err(|e| format!("无法初始化目录 {}: {e}", new_dir.display()))?;
+        *self.controls.data_dir.lock().unwrap() = new_dir;
+        Ok(self.reload_ai_engine())
+    }
+
     pub fn models_dir(&self) -> PathBuf {
-        self.controls.models_dir.clone()
+        self.controls.models_dir()
     }
 
     pub fn voices_dir(&self) -> PathBuf {
-        self.controls.voices_dir.clone()
+        self.controls.voices_dir()
     }
 
     pub fn profile_path(&self) -> PathBuf {
-        self.controls.profile_path.clone()
+        self.controls.profile_path()
     }
 
     pub fn list_voice_models(&self) -> Vec<VoiceModelInfo> {
-        scan_voice_models(&self.controls.voices_dir)
+        scan_voice_models(&self.voices_dir())
     }
 
     pub fn import_voice_model(&self, source_path: PathBuf) -> Result<VoiceModelInfo, String> {
@@ -340,9 +363,10 @@ impl AudioEngineManager {
             .and_then(|s| s.to_str())
             .ok_or("无法读取文件名")?
             .to_string();
-        std::fs::create_dir_all(&self.controls.voices_dir)
+        let voices_dir = self.voices_dir();
+        std::fs::create_dir_all(&voices_dir)
             .map_err(|e| format!("无法创建音色目录: {e}"))?;
-        let dst = self.controls.voices_dir.join(&filename);
+        let dst = voices_dir.join(&filename);
         if source_path != dst {
             std::fs::copy(&source_path, &dst)
                 .map_err(|e| format!("复制音色模型失败: {e}"))?;
@@ -353,7 +377,7 @@ impl AudioEngineManager {
             let _ = std::fs::copy(&src_json, dst.with_extension("json"));
         }
 
-        let info = scan_voice_models(&self.controls.voices_dir)
+        let info = scan_voice_models(&voices_dir)
             .into_iter()
             .find(|v| v.filename == filename)
             .ok_or("导入后未能扫描到音色模型")?;
@@ -386,11 +410,11 @@ impl AudioEngineManager {
     }
 
     pub fn models_status(&self) -> ModelsStatusSnapshot {
-        check_models_status(&self.controls.models_dir)
+        check_models_status(&self.models_dir())
     }
 
     pub fn profile_info(&self) -> VoiceProfileInfo {
-        inspect_voice_profile(&self.controls.profile_path)
+        inspect_voice_profile(&self.profile_path())
     }
 
     /// Restart the audio backend so `RealtimeVoiceIsolator` picks up newly downloaded models or profile.
@@ -439,8 +463,12 @@ impl AudioEngineManager {
 
     /// Install official WHQL-signed VB-CABLE silently, wait for device enumeration,
     /// and automatically bind `output_device_id` to `CABLE Input`.
-    pub fn install_and_bind_virtual_mic(&self) -> Result<(String, EngineSnapshot), String> {
-        let msg = virtual_mic::install_virtual_mic_driver()?;
+    pub fn install_and_bind_virtual_mic(
+        &self,
+        bundled_res_dir: Option<&std::path::Path>,
+    ) -> Result<(String, EngineSnapshot), String> {
+        let data_dir = self.data_dir();
+        let msg = virtual_mic::install_virtual_mic_driver(bundled_res_dir, &data_dir)?;
 
         // Poll up to 5 seconds for Windows Audio Service to register the new virtual cable
         let mut found_out: Option<String> = None;
@@ -488,8 +516,8 @@ impl AudioEngineManager {
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
-        let models_snap = check_models_status(&self.controls.models_dir);
-        let profile_ready = self.controls.profile_path.is_file();
+        let models_snap = check_models_status(&self.models_dir());
+        let profile_ready = self.profile_path().is_file();
         EngineSnapshot {
             enabled: self.controls.enabled.load(Ordering::Relaxed),
             muted: self.controls.muted.load(Ordering::Relaxed),
@@ -638,7 +666,7 @@ impl AudioEngineManager {
         let consumer_arc = self.rec_consumer.clone();
         let status_arc = self.rec_status.clone();
         let cancel_flag = self.rec_cancel.clone();
-        let profile_path = self.controls.profile_path.clone();
+        let profile_path = self.profile_path();
 
         std::thread::Builder::new()
             .name("voiceclean-profile-rec".into())

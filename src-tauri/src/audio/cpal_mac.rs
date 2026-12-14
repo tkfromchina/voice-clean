@@ -56,10 +56,12 @@ impl CpalBackend {
         let initial_dsp: DspConfig = controls_in.dsp.lock().unwrap().clone();
         let mut pipeline = AudioPipeline::new(sample_rate, initial_dsp);
         pipeline.set_mode(*controls_in.mode.lock().unwrap());
+        let models_dir = controls_in.models_dir();
+        let profile_path = controls_in.profile_path();
         let isolator = RealtimeVoiceIsolator::spawn(
             sample_rate as u32,
-            &controls_in.models_dir,
-            &controls_in.profile_path,
+            &models_dir,
+            &profile_path,
             controls_in.v2_shared.clone(),
         );
         pipeline.set_isolation_engine(Box::new(isolator));
@@ -67,7 +69,7 @@ impl CpalBackend {
         let (voice_path, voice_sr) = controls_in.resolved_voice_selection();
         let converter = RealtimeRvcConverter::spawn(
             sample_rate as u32,
-            &controls_in.models_dir,
+            &models_dir,
             voice_path,
             voice_sr,
             controls_in.v3_shared.clone(),

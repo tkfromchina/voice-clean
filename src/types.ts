@@ -35,6 +35,11 @@ export interface VirtualMicStatus {
   virtualInputName: string | null;
 }
 
+export interface StorageConfig {
+  dataDir: string;
+  confirmedByUser: boolean;
+}
+
 export interface RoutingConfig {
   inputDeviceId: string | null;
   outputDeviceId: string | null;

@@ -30,6 +30,11 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    },
     "resources": {
       "../models/manifest.json": "models/manifest.json"
     },

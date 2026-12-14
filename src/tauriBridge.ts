@@ -12,6 +12,7 @@ import type {
   ProcessingMode,
   RecordingStatusSnapshot,
   RoutingConfig,
+  StorageConfig,
   TelemetrySnapshot,
   VcRuntimeParams,
   VirtualMicStatus,
@@ -229,6 +230,37 @@ export async function startV3ModelsDownload(): Promise<ModelsStatusSnapshot> {
     throw new Error("当前为浏览器预览环境，请在桌面端下载 V3 RVC 基础引擎");
   }
   return invoke<ModelsStatusSnapshot>("download_v3_models");
+}
+
+export async function startAllModelsDownload(): Promise<ModelsStatusSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在桌面端自动部署全部 AI 引擎");
+  }
+  return invoke<ModelsStatusSnapshot>("download_all_models");
+}
+
+export async function fetchStorageConfig(): Promise<StorageConfig> {
+  if (!isTauriRuntime()) {
+    return {
+      dataDir: "D:\\VoiceCleanData",
+      confirmedByUser: false,
+    };
+  }
+  return invoke<StorageConfig>("get_storage_config");
+}
+
+export async function pickStorageDirectory(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return "D:\\VoiceCleanData";
+  }
+  return invoke<string | null>("pick_storage_dir");
+}
+
+export async function confirmStorageDirectory(dir: string): Promise<StorageConfig> {
+  if (!isTauriRuntime()) {
+    return { dataDir: dir, confirmedByUser: true };
+  }
+  return invoke<StorageConfig>("confirm_storage_dir", { dir });
 }
 
 export async function fetchVoiceModels(): Promise<VoiceModelInfo[]> {

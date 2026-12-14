@@ -85,7 +85,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Stage DirectML ONNX Runtime DLL & verify models/manifest.json for Windows NSIS
+      - name: Stage DirectML DLL, VB-CABLE Driver & V2 ONNX Models for Windows NSIS
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -93,19 +93,37 @@ jobs:
             Write-Error "Missing models/manifest.json!"
           }
           $resDir = Join-Path $PWD "src-tauri\resources"
-          New-Item -ItemType Directory -Path $resDir -Force | Out-Null
+          $resModelsDir = Join-Path $resDir "models"
+          $resVbcableDir = Join-Path $resDir "vbcable"
+          New-Item -ItemType Directory -Path $resModelsDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $resVbcableDir -Force | Out-Null
 
-          # Fetch official Microsoft.ML.OnnxRuntime.DirectML win-x64 DLL from NuGet (zero CUDA Toolkit needed)
+          # 1. Fetch official Microsoft.ML.OnnxRuntime.DirectML win-x64 DLL from NuGet
           $nupkg = Join-Path $env:TEMP "ort-dml-1.22.0.zip"
           $extractDir = Join-Path $env:TEMP "ort-dml-1.22.0"
           Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.22.0" -OutFile $nupkg
           Expand-Archive -Path $nupkg -DestinationPath $extractDir -Force
           $ortDll = Get-Item (Join-Path $extractDir "runtimes\win-x64\native\onnxruntime.dll")
           Copy-Item -LiteralPath $ortDll.FullName -Destination (Join-Path $resDir "onnxruntime.dll") -Force
-          if (-not (Test-Path -LiteralPath (Join-Path $resDir "onnxruntime.dll"))) {
-            Write-Error "Failed to stage DirectML onnxruntime.dll for NSIS bundle!"
+
+          # 2. Fetch official WHQL-signed VB-CABLE Driver Pack (1.3 MB) for 100% offline 1-click install
+          $vbcableDst = Join-Path $resVbcableDir "VBCABLE_Driver_Pack45.zip"
+          Invoke-WebRequest -Uri "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip" -OutFile $vbcableDst
+
+          # 3. Fetch & SHA256-verify all 4 V2 ONNX models (~81.8 MB) directly into installer resources
+          $manifest = Get-Content -Raw -Path "models\manifest.json" | ConvertFrom-Json
+          foreach ($m in $manifest.models) {
+            if ($m.group -ne "v2") { continue }
+            $dst = Join-Path $resModelsDir $m.filename
+            Write-Host "Bundling V2 model $($m.filename) ($($m.bytes) bytes)..."
+            Invoke-WebRequest -Uri $m.url -OutFile $dst
+            $hash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $m.sha256.ToLowerInvariant()) {
+              Write-Error "SHA256 mismatch for $($m.filename): expected $($m.sha256), got $hash"
+            }
           }
-          Write-Host "Staged DirectML-enabled onnxruntime.dll (shared by V2 & V3) and verified models/manifest.json"
+
+          Write-Host "Staged DirectML onnxruntime.dll, VB-CABLE pack, and 4 V2 ONNX models for NSIS bundle"
 
       - name: Build signed NSIS installer
         uses: tauri-apps/tauri-action@v0
@@ -115,7 +133,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: npm run tauri
-          args: --bundles nsis --config '{"bundle":{"resources":{"../models/manifest.json":"models/manifest.json","resources/onnxruntime.dll":"onnxruntime.dll"}}}'
+          args: --bundles nsis --config '{"bundle":{"resources":{"../models/manifest.json":"models/manifest.json","resources/onnxruntime.dll":"onnxruntime.dll","resources/vbcable/VBCABLE_Driver_Pack45.zip":"vbcable/VBCABLE_Driver_Pack45.zip","resources/models/*":"models/"}}}'
 
       - name: Generate Tauri v2 latest.json manifest
         shell: pwsh

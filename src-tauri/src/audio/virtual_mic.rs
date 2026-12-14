@@ -8,7 +8,7 @@
 use crate::models::build_http_agent;
 use serde::Serialize;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "windows")]
 pub const VBCABLE_URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip";
@@ -24,22 +24,39 @@ pub struct VirtualMicStatus {
     pub virtual_input_name: Option<String>,
 }
 
-/// Download & silently install the official WHQL-signed VB-CABLE driver on Windows.
-pub fn install_virtual_mic_driver() -> Result<String, String> {
+/// Install the official WHQL-signed VB-CABLE driver on Windows.
+/// Uses the bundled installer archive inside the app package first (zero download),
+/// and extracts into `data_dir/.tmp-vbcable` (e.g. on D: drive) to avoid C: drive temp bloat.
+pub fn install_virtual_mic_driver(
+    bundled_res_dir: Option<&Path>,
+    data_dir: &Path,
+) -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = (bundled_res_dir, data_dir);
         return Err("一键安装虚拟麦克风驱动仅支持 Windows 11/10；macOS 请使用 BlackHole 2ch。".into());
     }
 
     #[cfg(target_os = "windows")]
     {
-        let work_dir = std::env::temp_dir().join("voiceclean-vbcable-setup");
+        let work_dir = data_dir.join(".tmp-vbcable");
         let _ = std::fs::remove_dir_all(&work_dir);
         std::fs::create_dir_all(&work_dir)
-            .map_err(|e| format!("无法创建临时安装目录: {e}"))?;
+            .map_err(|e| format!("无法创建临时安装目录 ({}): {e}", work_dir.display()))?;
 
         let zip_path = work_dir.join("VBCABLE_Driver_Pack45.zip");
-        download_to_file(VBCABLE_URL, &zip_path)?;
+
+        // Prefer bundled archive inside the NSIS installer (100% offline, instant)
+        let bundled_zip = bundled_res_dir
+            .map(|d| d.join("vbcable").join("VBCABLE_Driver_Pack45.zip"))
+            .filter(|p| p.is_file());
+
+        if let Some(src_zip) = bundled_zip {
+            std::fs::copy(&src_zip, &zip_path)
+                .map_err(|e| format!("读取内置虚拟声卡驱动包失败: {e}"))?;
+        } else {
+            download_to_file(VBCABLE_URL, &zip_path)?;
+        }
 
         let extract_dir = work_dir.join("extracted");
         std::fs::create_dir_all(&extract_dir)
