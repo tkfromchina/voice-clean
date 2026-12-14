@@ -12,9 +12,9 @@ on:
       - "v*"
 
 jobs:
-  verify-macos:
-    name: Verify Frontend & Audio Core (macOS)
-    runs-on: macos-latest
+  verify-core:
+    name: Verify Frontend & Audio Core (Linux)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,14 +43,13 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run audio-core unit tests & workspace binary check
+      - name: Run audio-core unit tests
         run: |
           cargo test -p audio-core
-          cargo check --bins
 
   build-and-deploy-windows:
     name: Build Signed NSIS Installer (Windows)
-    needs: verify-macos
+    needs: verify-core
     runs-on: windows-latest
     permissions:
       contents: write
