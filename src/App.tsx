@@ -21,13 +21,17 @@ import {
   fetchEngineState,
   fetchModelsStatus,
   fetchRecordingStatus,
+  fetchVirtualMicStatus,
   fetchVoiceModels,
   fetchVoiceProfileAudio,
   fetchVoiceProfileInfo,
+  installVirtualMicDriver,
   isTauriRuntime,
   openVoicesDirectory,
   pickAndImportVoiceModel,
   relaunchApp,
+  restorePhysicalMicAsDefault,
+  setVirtualMicAsDefault,
   startModelsDownload,
   startProfileRecording,
   startV3ModelsDownload,
@@ -55,6 +59,7 @@ import type {
   UpdateState,
   VcQualityPreset,
   VcRuntimeParams,
+  VirtualMicStatus,
   VoiceModelInfo,
   VoiceProfileInfo,
 } from "./types";
@@ -84,6 +89,9 @@ export const App: React.FC = () => {
   const appVersionRef = useRef<string>("…");
   const [engine, setEngine] = useState<EngineSnapshot | null>(null);
   const [devices, setDevices] = useState<AudioDevicesSnapshot>({ inputs: [], outputs: [] });
+  const [virtualMic, setVirtualMic] = useState<VirtualMicStatus | null>(null);
+  const [vmicBusy, setVmicBusy] = useState<boolean>(false);
+  const [vmicMessage, setVmicMessage] = useState<string | null>(null);
   const [slowStats, setSlowStats] = useState<{
     vadActive: boolean;
     aiFrameMs: number;
@@ -154,8 +162,9 @@ export const App: React.FC = () => {
   const refreshDevices = useCallback(async () => {
     try {
       setActionError(null);
-      const snap = await fetchDevices();
+      const [snap, vmic] = await Promise.all([fetchDevices(), fetchVirtualMicStatus()]);
       setDevices(snap);
+      setVirtualMic(vmic);
     } catch (err) {
       setActionError(`刷新音频设备失败：${errMsg(err)}`);
     }
@@ -183,7 +192,7 @@ export const App: React.FC = () => {
     let active = true;
     (async () => {
       try {
-        const [ver, eng, devs, auto, mStatus, pInfo, voices] = await Promise.all([
+        const [ver, eng, devs, auto, mStatus, pInfo, voices, vmic] = await Promise.all([
           fetchAppVersion(),
           fetchEngineState(),
           fetchDevices(),
@@ -191,6 +200,7 @@ export const App: React.FC = () => {
           fetchModelsStatus(),
           fetchVoiceProfileInfo(),
           fetchVoiceModels(),
+          fetchVirtualMicStatus(),
         ]);
         if (!active) return;
         appVersionRef.current = ver;
@@ -201,6 +211,7 @@ export const App: React.FC = () => {
         setModelsStatus(mStatus);
         setProfileInfo(pInfo);
         setVoiceModels(voices);
+        setVirtualMic(vmic);
       } catch (err) {
         if (!active) return;
         setActionError(`初始化音频引擎失败：${errMsg(err)}`);
@@ -550,6 +561,44 @@ export const App: React.FC = () => {
       setAutostart(next);
     } catch (err) {
       setActionError(`设置开机自启失败：${errMsg(err)}`);
+    }
+  };
+
+  const handleInstallVirtualMic = async () => {
+    setVmicBusy(true);
+    setVmicMessage(null);
+    setActionError(null);
+    try {
+      const [msg, nextEng] = await installVirtualMicDriver();
+      setEngine(nextEng);
+      setVmicMessage(msg);
+      await refreshDevices();
+    } catch (err) {
+      setActionError(errMsg(err));
+    } finally {
+      setVmicBusy(false);
+    }
+  };
+
+  const handleToggleDefaultVirtualMic = async () => {
+    setVmicBusy(true);
+    setVmicMessage(null);
+    setActionError(null);
+    try {
+      const next = virtualMic?.isSystemDefaultMic
+        ? await restorePhysicalMicAsDefault()
+        : await setVirtualMicAsDefault();
+      setVirtualMic(next);
+      setVmicMessage(
+        next.isSystemDefaultMic
+          ? "已将虚拟麦克风设为系统默认输入，所有语音软件立即生效"
+          : "已恢复实体麦克风为系统默认输入",
+      );
+      await refreshDevices();
+    } catch (err) {
+      setActionError(errMsg(err));
+    } finally {
+      setVmicBusy(false);
     }
   };
 
@@ -1077,6 +1126,61 @@ export const App: React.FC = () => {
         </div>
 
         <section className="vc-card" aria-label="音频路由配置">
+          {/* Built-in 1-click Virtual Microphone Setup & Default Mic Switcher */}
+          <div className="vc-vp-body vc-vp-body--divided">
+            <div className="vc-vp-header">
+              <div className="vc-row-label">
+                <span className="vc-row-title">
+                  虚拟麦克风驱动
+                  {virtualMic?.installed ? (
+                    virtualMic.isSystemDefaultMic ? (
+                      <span className="vc-pill-ok">已设为系统默认麦</span>
+                    ) : (
+                      <span className="vc-pill-ok">已安装</span>
+                    )
+                  ) : (
+                    <span className="vc-pill-warn">未安装</span>
+                  )}
+                </span>
+                <span className="vc-row-sub">
+                  {virtualMic?.installed
+                    ? virtualMic.isSystemDefaultMic
+                      ? "微信 / Discord / 游戏已自动接入 VoiceClean 净化通道（<0.1% CPU）"
+                      : "点右侧按钮一键设为系统默认麦，所有软件自动走 VoiceClean 通道"
+                    : "微软 WHQL 认证内核虚拟声卡（<0.1% CPU / <2ms），点一下自动装好"}
+                </span>
+              </div>
+
+              {!virtualMic?.installed ? (
+                <button
+                  type="button"
+                  className="vc-btn vc-btn--prominent"
+                  disabled={vmicBusy}
+                  onClick={() => void handleInstallVirtualMic()}
+                >
+                  <ArrowDownCircleIcon size={14} />
+                  {vmicBusy ? "安装中..." : "一键安装"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`vc-btn ${
+                    virtualMic.isSystemDefaultMic ? "vc-btn--tinted" : "vc-btn--prominent"
+                  }`}
+                  disabled={vmicBusy}
+                  onClick={() => void handleToggleDefaultVirtualMic()}
+                >
+                  {vmicBusy
+                    ? "切换中..."
+                    : virtualMic.isSystemDefaultMic
+                      ? "恢复实体麦"
+                      : "设为系统默认麦"}
+                </button>
+              )}
+            </div>
+            {vmicMessage && <span className="vc-inline-note">{vmicMessage}</span>}
+          </div>
+
           <div className="vc-row">
             <div className="vc-row-label">
               <label htmlFor="vc-input-select" className="vc-row-title">

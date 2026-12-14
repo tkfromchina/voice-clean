@@ -14,6 +14,7 @@ import type {
   RoutingConfig,
   TelemetrySnapshot,
   VcRuntimeParams,
+  VirtualMicStatus,
   VoiceModelInfo,
   VoiceProfileInfo,
 } from "./types";
@@ -85,6 +86,41 @@ export async function fetchDevices(): Promise<AudioDevicesSnapshot> {
     };
   }
   return invoke<AudioDevicesSnapshot>("get_devices");
+}
+
+export async function fetchVirtualMicStatus(): Promise<VirtualMicStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      installed: false,
+      isSystemDefaultMic: false,
+      virtualOutputId: null,
+      virtualOutputName: null,
+      virtualInputId: null,
+      virtualInputName: null,
+    };
+  }
+  return invoke<VirtualMicStatus>("get_virtual_mic_status");
+}
+
+export async function installVirtualMicDriver(): Promise<[string, EngineSnapshot]> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在 Windows 桌面端点击一键安装虚拟麦克风");
+  }
+  return invoke<[string, EngineSnapshot]>("install_virtual_mic");
+}
+
+export async function setVirtualMicAsDefault(): Promise<VirtualMicStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在 Windows 桌面端切换系统默认麦克风");
+  }
+  return invoke<VirtualMicStatus>("set_virtual_mic_default");
+}
+
+export async function restorePhysicalMicAsDefault(): Promise<VirtualMicStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前为浏览器预览环境，请在 Windows 桌面端恢复默认麦克风");
+  }
+  return invoke<VirtualMicStatus>("restore_physical_mic_default");
 }
 
 export async function fetchEngineState(): Promise<EngineSnapshot> {

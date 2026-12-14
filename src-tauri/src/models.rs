@@ -126,7 +126,7 @@ impl ModelDownloader {
     }
 }
 
-fn build_http_agent() -> ureq::Agent {
+pub fn build_http_agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .build();

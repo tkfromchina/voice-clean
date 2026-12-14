@@ -4,7 +4,7 @@ mod tray;
 
 use audio::{
     AudioDevicesSnapshot, AudioEngineManager, EngineSnapshot, RecordingStatusSnapshot,
-    RoutingConfig, TelemetrySnapshot,
+    RoutingConfig, TelemetrySnapshot, VirtualMicStatus,
 };
 use audio_core::ai::{
     ModelsStatusSnapshot, ProcessingMode, VcRuntimeParams, VoiceModelInfo, VoiceProfileInfo,
@@ -19,6 +19,35 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 #[tauri::command]
 fn get_devices(engine: State<'_, AudioEngineManager>) -> AudioDevicesSnapshot {
     engine.list_devices()
+}
+
+#[tauri::command]
+fn get_virtual_mic_status(engine: State<'_, AudioEngineManager>) -> VirtualMicStatus {
+    engine.virtual_mic_status()
+}
+
+#[tauri::command]
+async fn install_virtual_mic(
+    app: AppHandle,
+) -> Result<(String, EngineSnapshot), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let eng = app.state::<AudioEngineManager>();
+        eng.install_and_bind_virtual_mic()
+    })
+    .await
+    .map_err(|e| format!("安装任务异常中断: {e}"))?
+}
+
+#[tauri::command]
+fn set_virtual_mic_default(engine: State<'_, AudioEngineManager>) -> Result<VirtualMicStatus, String> {
+    engine.set_virtual_mic_as_default()
+}
+
+#[tauri::command]
+fn restore_physical_mic_default(
+    engine: State<'_, AudioEngineManager>,
+) -> Result<VirtualMicStatus, String> {
+    engine.restore_physical_mic_as_default()
 }
 
 #[tauri::command]
@@ -247,6 +276,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_devices,
+            get_virtual_mic_status,
+            install_virtual_mic,
+            set_virtual_mic_default,
+            restore_physical_mic_default,
             get_engine_state,
             get_telemetry,
             set_engine_enabled,

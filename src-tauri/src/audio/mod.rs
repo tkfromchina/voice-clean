@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "windows"))]
 mod cpal_mac;
+pub mod virtual_mic;
 #[cfg(target_os = "windows")]
 mod wasapi_win;
+
+pub use virtual_mic::VirtualMicStatus;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,12 +254,13 @@ impl AudioEngineManager {
         let telemetry = Arc::new(AtomicTelemetry::default());
         let devices = Self::list_devices_internal();
 
-        // Auto-select default input and ONLY auto-select VB-CABLE (virtual cable) for primary output.
-        // Never auto-route to physical speakers/headphones to prevent unwanted self-monitoring/echo.
+        // Auto-select default PHYSICAL input (never auto-capture a virtual cable to prevent feedback loop!)
+        // and ONLY auto-select a virtual cable (VB-CABLE) for primary output.
         let default_input = devices
             .inputs
             .iter()
-            .find(|d| d.is_default)
+            .find(|d| !d.is_vb_cable && d.is_default)
+            .or_else(|| devices.inputs.iter().find(|d| !d.is_vb_cable))
             .or_else(|| devices.inputs.first())
             .map(|d| d.id.clone());
         let default_output = devices
@@ -417,6 +421,70 @@ impl AudioEngineManager {
 
     pub fn list_devices(&self) -> AudioDevicesSnapshot {
         Self::list_devices_internal()
+    }
+
+    pub fn virtual_mic_status(&self) -> VirtualMicStatus {
+        let devs = Self::list_devices_internal();
+        let v_out = devs.outputs.iter().find(|d| d.is_vb_cable);
+        let v_in = devs.inputs.iter().find(|d| d.is_vb_cable);
+        VirtualMicStatus {
+            installed: v_out.is_some(),
+            is_system_default_mic: v_in.map(|d| d.is_default).unwrap_or(false),
+            virtual_output_id: v_out.map(|d| d.id.clone()),
+            virtual_output_name: v_out.map(|d| d.name.clone()),
+            virtual_input_id: v_in.map(|d| d.id.clone()),
+            virtual_input_name: v_in.map(|d| d.name.clone()),
+        }
+    }
+
+    /// Install official WHQL-signed VB-CABLE silently, wait for device enumeration,
+    /// and automatically bind `output_device_id` to `CABLE Input`.
+    pub fn install_and_bind_virtual_mic(&self) -> Result<(String, EngineSnapshot), String> {
+        let msg = virtual_mic::install_virtual_mic_driver()?;
+
+        // Poll up to 5 seconds for Windows Audio Service to register the new virtual cable
+        let mut found_out: Option<String> = None;
+        for _ in 0..10 {
+            let devs = Self::list_devices_internal();
+            if let Some(v_out) = devs.outputs.iter().find(|d| d.is_vb_cable) {
+                found_out = Some(v_out.id.clone());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        if let Some(out_id) = found_out {
+            let mut next_routing = self.routing.lock().unwrap().clone();
+            next_routing.output_device_id = Some(out_id);
+            let snap = self.set_routing(next_routing);
+            Ok((msg, snap))
+        } else {
+            Ok((
+                "驱动已安装完成，若未立即出现虚拟麦克风，请重启电脑一次即可生效。".into(),
+                self.snapshot(),
+            ))
+        }
+    }
+
+    pub fn set_virtual_mic_as_default(&self) -> Result<VirtualMicStatus, String> {
+        let status = self.virtual_mic_status();
+        let Some(ref v_in_id) = status.virtual_input_id else {
+            return Err("未检测到虚拟麦克风输入端（CABLE Output），请先点击一键安装。".into());
+        };
+        virtual_mic::set_system_default_endpoint(v_in_id)?;
+        Ok(self.virtual_mic_status())
+    }
+
+    pub fn restore_physical_mic_as_default(&self) -> Result<VirtualMicStatus, String> {
+        let devs = Self::list_devices_internal();
+        let current_input = self.routing.lock().unwrap().input_device_id.clone();
+        let physical = current_input
+            .as_deref()
+            .and_then(|id| devs.inputs.iter().find(|d| d.id == id && !d.is_vb_cable))
+            .or_else(|| devs.inputs.iter().find(|d| !d.is_vb_cable))
+            .ok_or("未找到可用的物理麦克风设备。")?;
+        virtual_mic::set_system_default_endpoint(&physical.id)?;
+        Ok(self.virtual_mic_status())
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {

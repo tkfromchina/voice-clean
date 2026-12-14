@@ -26,6 +26,15 @@ export interface AudioDevicesSnapshot {
   outputs: AudioDeviceInfo[];
 }
 
+export interface VirtualMicStatus {
+  installed: boolean;
+  isSystemDefaultMic: boolean;
+  virtualOutputId: string | null;
+  virtualOutputName: string | null;
+  virtualInputId: string | null;
+  virtualInputName: string | null;
+}
+
 export interface RoutingConfig {
   inputDeviceId: string | null;
   outputDeviceId: string | null;
