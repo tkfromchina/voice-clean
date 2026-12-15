@@ -470,6 +470,54 @@ export const App: React.FC = () => {
     });
   };
 
+  const compatibleVoices = voiceModels.filter((v) => v.compatible);
+
+  const handleCycleVoice = () => {
+    if (compatibleVoices.length < 2) return;
+    const currentIdx = compatibleVoices.findIndex(
+      (v) => v.filename === engine?.vcParams.selectedVoice,
+    );
+    const nextVoice = compatibleVoices[(currentIdx + 1) % compatibleVoices.length];
+    if (nextVoice) {
+      void handleSelectVoice(nextVoice.filename);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === "m") {
+        e.preventDefault();
+        void handleToggleMute();
+      } else if (key === "1") {
+        e.preventDefault();
+        void handleModeChange("original_dsp");
+      } else if (key === "2") {
+        e.preventDefault();
+        void handleModeChange("voice_isolate");
+      } else if (key === "3") {
+        e.preventDefault();
+        void handleModeChange("natural_female");
+      } else if (key === "v") {
+        e.preventDefault();
+        handleCycleVoice();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const handleImportVoice = async () => {
     setVcActionError(null);
     try {
@@ -921,6 +969,17 @@ export const App: React.FC = () => {
                     ))}
                   </select>
 
+                  {compatibleVoices.length >= 2 && (
+                    <button
+                      type="button"
+                      className="vc-btn vc-btn--tinted"
+                      onClick={handleCycleVoice}
+                      title="在已安装的女声音色之间快速切换（Alt+V）"
+                    >
+                      换一款
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="vc-btn vc-btn--tinted"
@@ -947,6 +1006,63 @@ export const App: React.FC = () => {
                     {vcActionError ?? engine.vcError}
                   </span>
                 )}
+
+                {/* Female Voice Style Presets */}
+                <div className="vc-slider-group">
+                  <span className="vc-row-title" style={{ marginBottom: 4 }}>
+                    一键女声风格
+                  </span>
+                  <div className="vc-quality-grid" role="group" aria-label="一键女声风格">
+                    {(
+                      [
+                        {
+                          label: "温柔御姐",
+                          desc: "+10 · 柔和",
+                          pitchSemitones: 10,
+                          rmsMix: 0.3,
+                          protect: 0.3,
+                        },
+                        {
+                          label: "自然女声",
+                          desc: "+12 · 推荐",
+                          pitchSemitones: 12,
+                          rmsMix: 0.25,
+                          protect: 0.33,
+                        },
+                        {
+                          label: "甜美少女",
+                          desc: "+13 · 清亮",
+                          pitchSemitones: 13,
+                          rmsMix: 0.22,
+                          protect: 0.35,
+                        },
+                      ] as const
+                    ).map((preset) => {
+                      const active =
+                        engine.vcParams.pitchSemitones === preset.pitchSemitones &&
+                        Math.abs(engine.vcParams.rmsMix - preset.rmsMix) < 0.01 &&
+                        Math.abs((engine.vcParams.protect ?? 0.33) - preset.protect) < 0.01;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className="vc-quality-chip"
+                          aria-pressed={active}
+                          onClick={() =>
+                            void handleVcPatch({
+                              pitchSemitones: preset.pitchSemitones,
+                              rmsMix: preset.rmsMix,
+                              protect: preset.protect,
+                            })
+                          }
+                        >
+                          <span>{preset.label}</span>
+                          <small>{preset.desc}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* 3 Core Tuning Controls */}
                 <div className="vc-slider-group">
@@ -991,6 +1107,28 @@ export const App: React.FC = () => {
                     value={engine.vcParams.rmsMix}
                     aria-label="自然气声还原"
                     onChange={(e) => void handleVcPatch({ rmsMix: Number(e.target.value) })}
+                  />
+                </div>
+
+                <div className="vc-slider-group">
+                  <div className="vc-slider-head">
+                    <span>
+                      高音保护（防破音）
+                      <InfoTip text="保护高音与清辅音不过度拉扯，减少尖锐或电音感，默认 0.33" />
+                    </span>
+                    <span className="vc-slider-val">
+                      {(engine.vcParams.protect ?? 0.33).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="vc-range"
+                    min={0}
+                    max={0.5}
+                    step={0.01}
+                    value={engine.vcParams.protect ?? 0.33}
+                    aria-label="高音保护（防破音）"
+                    onChange={(e) => void handleVcPatch({ protect: Number(e.target.value) })}
                   />
                 </div>
 
@@ -1656,6 +1794,7 @@ export const App: React.FC = () => {
                   : "检查更新"}
           </button>
         </div>
+        <span className="vc-inline-note">快捷键：Alt+M 静音 · Alt+1/2/3 切模式 · Alt+V 换音色</span>
       </footer>
 
       {actionError && (
