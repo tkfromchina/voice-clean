@@ -140,6 +140,7 @@ jobs:
           args: --bundles nsis --config '{"bundle":{"resources":{"../models/manifest.json":"models/manifest.json","resources/onnxruntime.dll":"onnxruntime.dll","resources/vbcable/VBCABLE_Driver_Pack45.zip":"vbcable/VBCABLE_Driver_Pack45.zip","resources/models/*":"models/"}}}'
 
       - name: Generate Tauri v2 latest.json manifest
+        id: meta
         shell: pwsh
         env:
           VPS_DOMAIN: ${{ secrets.VPS_DOMAIN }}
@@ -185,6 +186,7 @@ jobs:
           $outFile = Join-Path $outDir "latest.json"
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $outFile -Encoding UTF8
           Write-Host "Generated $outFile -> $downloadUrl"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
@@ -195,6 +197,19 @@ jobs:
             release-updater/*.exe.sig
             release-updater/latest.json
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: VoiceClean v${{ steps.meta.outputs.version }}
+          body: |
+            VoiceClean v${{ steps.meta.outputs.version }} Windows 安装包自动发布。
+          make_latest: true
+          files: |
+            release-updater/*.exe
+            release-updater/*.exe.sig
+            release-updater/latest.json
 
   deploy-vps:
     name: Atomic Deploy to VPS Static Directory
