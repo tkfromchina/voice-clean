@@ -706,19 +706,7 @@ export const App: React.FC = () => {
       />
 
       <main className="vc-main">
-        {actionError && (
-          <div className="vc-alert-banner" role="alert">
-            <span>{actionError}</span>
-            <button
-              type="button"
-              className="vc-btn vc-btn--tinted vc-btn--compact"
-              onClick={() => setActionError(null)}
-            >
-              关闭
-            </button>
-          </div>
-        )}
-
+ 
         {/* First-run / post-update Storage Folder Prompt (defaults to D:\VoiceCleanData, zero C-drive bloat) */}
         {storageCfg && !storageCfg.confirmedByUser && (
           <section className="vc-card" aria-label="选择引擎与数据存储位置">
@@ -1669,6 +1657,19 @@ export const App: React.FC = () => {
           </button>
         </div>
       </footer>
+
+      {actionError && (
+        <div className="vc-toast-error" role="alert">
+          <span className="vc-toast-error-text" title={actionError}>{actionError}</span>
+          <button
+            type="button"
+            className="vc-btn vc-btn--tinted vc-btn--compact"
+            onClick={() => setActionError(null)}
+          >
+            关闭
+          </button>
+        </div>
+      )}
     </div>
   );
 };
