@@ -103,6 +103,8 @@
 html {
   font-size: 100%;
   -webkit-text-size-adjust: 100%;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -115,6 +117,7 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   user-select: none;
+  overflow-x: hidden;
 }
 
 :focus-visible {
@@ -128,6 +131,7 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  justify-content: flex-start;
   background: var(--bg-grouped);
 }
 
@@ -177,6 +181,8 @@ body {
   background: var(--fill-2);
   padding: 2px 7px;
   border-radius: var(--radius-pill);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .vc-header-controls {
@@ -192,6 +198,17 @@ body {
   gap: 8px;
   font-size: 0.6875rem;
   color: var(--label-2);
+  height: 20px;
+  min-height: 20px;
+  line-height: 1.2;
+}
+
+.vc-meta-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .vc-badges {
@@ -199,6 +216,8 @@ body {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .vc-badge {
@@ -207,6 +226,18 @@ body {
   padding: 2px 6px;
   border-radius: 6px;
   font-size: 0.6875rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.vc-badge--latency {
+  min-width: 54px;
+}
+
+.vc-badge--cpu {
+  min-width: 68px;
 }
 
 /* ---------- Dual-Row Smooth Level Meters ---------- */
@@ -218,7 +249,9 @@ body {
 
 .vc-meter-row {
   display: grid;
-  grid-template-columns: 32px 1fr 44px;
+  grid-template-columns: 32px 1fr 64px;
+  height: 16px;
+  min-height: 16px;
   align-items: center;
   gap: 8px;
 }
@@ -227,6 +260,8 @@ body {
   font-size: 0.6875rem;
   font-weight: 500;
   color: var(--label-2);
+  white-space: nowrap;
+  line-height: 16px;
 }
 
 .vc-meter-track {
@@ -273,6 +308,9 @@ body {
   color: var(--label-2);
   text-align: right;
   font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 /* ---------- Main Scroll Content ---------- */
@@ -281,6 +319,7 @@ body {
   padding: 12px 16px 16px;
   display: flex;
   flex-direction: column;
+  justify-content: flex-start;
   gap: 12px;
 }
 
@@ -351,6 +390,7 @@ body {
   justify-content: space-between;
   padding: 0 4px;
   margin-bottom: -6px;
+  min-height: 24px;
 }
 
 .vc-section-title {
@@ -601,12 +641,19 @@ body {
   font-size: 0.75rem;
   color: var(--red);
   line-height: 1.4;
+  min-height: 18px;
+  word-break: break-word;
 }
 
 .vc-inline-note {
   font-size: 0.75rem;
   color: var(--label-2);
   line-height: 1.4;
+  min-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .vc-btn--danger {
@@ -621,6 +668,8 @@ body {
   background: rgba(255, 149, 0, 0.14);
   padding: 1px 6px;
   border-radius: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .vc-pill-vad {
@@ -630,6 +679,8 @@ body {
   background: var(--fill-2);
   padding: 1px 6px;
   border-radius: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .vc-quality-grid {
@@ -737,6 +788,7 @@ body {
   font-family: var(--font-mono);
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .vc-range {
@@ -826,6 +878,8 @@ body {
   background: rgba(52, 199, 89, 0.14);
   padding: 1px 6px;
   border-radius: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -855,6 +909,38 @@ body {
   gap: 8px;
   font-size: 0.75rem;
   color: var(--red);
+}
+
+.vc-toast-error {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border: 0.5px solid rgba(196, 0, 20, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.75rem;
+  color: var(--red);
+}
+
+.vc-toast-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
 }
 
 .vc-row--flush {
