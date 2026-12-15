@@ -123,6 +123,13 @@ pub struct VcRuntimeParams {
     pub with_isolation: bool,
     /// Selected `.onnx` voice filename inside `models/voices/`
     pub selected_voice: Option<String>,
+    /// High-pitch protection (0.0..=0.5, default 0.33)
+    #[serde(default = "default_protect")]
+    pub protect: f32,
+}
+
+fn default_protect() -> f32 {
+    0.33
 }
 
 impl Default for VcRuntimeParams {
@@ -133,6 +140,7 @@ impl Default for VcRuntimeParams {
             quality_preset: VcQualityPreset::Balanced,
             with_isolation: true,
             selected_voice: None,
+            protect: 0.33,
         }
     }
 }
@@ -643,6 +651,32 @@ pub fn f0_post(mut f0: Vec<f32>, pitch_semitones: f32) -> (Vec<i64>, Vec<f32>) {
     (coarse, f0)
 }
 
+/// Filter isolated single-frame F0 glitches and soft-limit sharp high-pitch spikes with tanh.
+pub fn apply_high_pitch_protection(f0: &mut [f32], protect: f32) {
+    let protect = protect.clamp(0.0, 0.5);
+    if protect <= 0.0 || f0.is_empty() {
+        return;
+    }
+
+    if f0.len() >= 3 {
+        let orig = f0.to_vec();
+        for i in 1..(f0.len() - 1) {
+            if orig[i] > 0.0 && orig[i - 1] <= 0.0 && orig[i + 1] <= 0.0 {
+                f0[i] = 0.0;
+            }
+        }
+    }
+
+    let ceiling = 780.0 - protect * 420.0;
+    let headroom = 160.0f32;
+    for v in f0.iter_mut() {
+        if *v > ceiling {
+            let excess = *v - ceiling;
+            *v = ceiling + headroom * (excess / headroom).tanh();
+        }
+    }
+}
+
 /// 128-bin log-mel spectrogram matching RMVPE (16kHz, n_fft=1024, hop=160, fmin=30, fmax=8000).
 struct RmvpeMelExtractor {
     fft: Arc<dyn realfft::RealToComplex<f32>>,
@@ -754,6 +788,7 @@ pub struct V3SharedState {
     pub vc_frame_us: AtomicU32,
     pub pitch_bits: AtomicU32,
     pub rms_mix_bits: AtomicU32,
+    pub protect_bits: AtomicU32,
     pub quality_preset: AtomicU8,
     pub with_isolation: AtomicBool,
     pub vad_skipped_frames: AtomicU32,
@@ -768,6 +803,7 @@ impl Default for V3SharedState {
             vc_frame_us: AtomicU32::new(0),
             pitch_bits: AtomicU32::new(12.0f32.to_bits()),
             rms_mix_bits: AtomicU32::new(0.25f32.to_bits()),
+            protect_bits: AtomicU32::new(0.33f32.to_bits()),
             quality_preset: AtomicU8::new(VcQualityPreset::Balanced.as_u8()),
             with_isolation: AtomicBool::new(true),
             vad_skipped_frames: AtomicU32::new(0),
@@ -784,6 +820,8 @@ impl V3SharedState {
             .store(p.rms_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.quality_preset
             .store(p.quality_preset.as_u8(), Ordering::Relaxed);
+        self.protect_bits
+            .store(p.protect.clamp(0.0, 0.5).to_bits(), Ordering::Relaxed);
         self.with_isolation.store(p.with_isolation, Ordering::Relaxed);
     }
 
@@ -805,6 +843,10 @@ impl V3SharedState {
 
     pub fn rms_mix(&self) -> f32 {
         f32::from_bits(self.rms_mix_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn protect(&self) -> f32 {
+        f32::from_bits(self.protect_bits.load(Ordering::Relaxed))
     }
 
     pub fn quality_preset(&self) -> VcQualityPreset {
@@ -862,6 +904,7 @@ pub struct RvcStreamProcessor {
     context_16k: usize,
     pitch_semitones: f32,
     rms_mix: f32,
+    protect: f32,
     downsampler: Option<FftFixedIn<f32>>,
     upsampler: Option<FftFixedIn<f32>>,
     down_pending: Vec<f32>,
@@ -990,6 +1033,7 @@ impl RvcStreamProcessor {
             context_16k,
             pitch_semitones: cfg.pitch_semitones,
             rms_mix: cfg.rms_mix,
+            protect: 0.33,
             downsampler,
             upsampler,
             down_pending: Vec::with_capacity(down_chunk * 4),
@@ -1011,6 +1055,10 @@ impl RvcStreamProcessor {
     pub fn set_params(&mut self, pitch_semitones: f32, rms_mix: f32) {
         self.pitch_semitones = pitch_semitones.clamp(-12.0, 16.0);
         self.rms_mix = rms_mix.clamp(0.0, 1.0);
+    }
+
+    pub fn set_protect(&mut self, protect: f32) {
+        self.protect = protect.clamp(0.0, 0.5);
     }
 
     pub fn reset(&mut self) {
@@ -1182,7 +1230,7 @@ impl RvcStreamProcessor {
         drop(cv_out);
 
         // B. RMVPE F0 extraction (when the voice model expects pitch/pitchf)
-        let (pitch_i64, pitchf_f32) = if self.contract.pitch_input.is_some()
+        let (pitch_i64, mut pitchf_f32) = if self.contract.pitch_input.is_some()
             || self.contract.pitchf_input.is_some()
         {
             let (mel, orig_frames, padded_frames) = self.rmvpe_mel.compute(wav);
@@ -1201,6 +1249,7 @@ impl RvcStreamProcessor {
         } else {
             (vec![1i64; p_len], vec![0.0f32; p_len])
         };
+        apply_high_pitch_protection(&mut pitchf_f32, self.protect);
 
         // C. RVC v2 Generator ONNX synthesis using dynamically inspected tensor names
         let mut inputs: Vec<(String, Value)> = Vec::with_capacity(6);
@@ -1456,6 +1505,7 @@ fn run_vc_worker(
         }
 
         processor.set_params(shared.pitch_semitones(), shared.rms_mix());
+        processor.set_protect(shared.protect());
         out_buf.clear();
 
         let t0 = Instant::now();
@@ -1611,6 +1661,24 @@ mod tests {
         let orig = block;
         vc.process_in_place(&mut block);
         assert_eq!(block, orig);
+    }
+
+    #[test]
+    fn high_pitch_protection_removes_glitches_and_soft_limits_spikes() {
+        let mut f0 = vec![0.0, 620.0, 0.0, 350.0, 420.0, 980.0, 980.0, 0.0];
+        let protect = 0.33;
+        let ceiling = 780.0 - protect * 420.0;
+        apply_high_pitch_protection(&mut f0, protect);
+
+        assert_eq!(f0[1], 0.0, "isolated single-frame glitch should be zeroed");
+        assert_eq!(f0[3], 350.0, "normal pitch below ceiling should be unchanged");
+        assert_eq!(f0[4], 420.0, "normal pitch below ceiling should be unchanged");
+        assert!(
+            f0[5] > ceiling && f0[5] < 980.0,
+            "high-pitch spike should be soft-limited above ceiling, got {}",
+            f0[5]
+        );
+        assert_eq!(f0[5], f0[6]);
     }
 }
 
