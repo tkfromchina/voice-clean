@@ -55,7 +55,7 @@ let mockState: EngineSnapshot = {
   vadActive: false,
   vcParams: {
     pitchSemitones: 12,
-    rmsMix: 0.25,
+    rmsMix: 0.25, protect: 0.33,
     qualityPreset: "balanced",
     withIsolation: true,
     selectedVoice: "natural_female_gentle.onnx",
