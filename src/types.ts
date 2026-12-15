@@ -55,6 +55,7 @@ export interface VcRuntimeParams {
   qualityPreset: VcQualityPreset;
   withIsolation: boolean;
   selectedVoice: string | null;
+  protect?: number;
 }
 
 export interface VoiceModelInfo {
