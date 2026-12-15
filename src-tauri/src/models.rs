@@ -247,6 +247,21 @@ pub fn build_http_agent() -> ureq::Agent {
     builder.build().into()
 }
 
+pub fn build_direct_http_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .proxy(None)
+        .timeout_connect(Some(std::time::Duration::from_secs(20)))
+        .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .into()
+}
+
 pub fn build_candidate_urls(primary_url: &str) -> Vec<String> {
     let mut urls = vec![primary_url.to_string()];
     if let Some(rest) = primary_url.strip_prefix("https://huggingface.co/") {
@@ -280,6 +295,7 @@ fn run_download_loop(
         .map_err(|e| format!("无法创建模型目录 {}: {e}", models_dir.display()))?;
 
     let agent = build_http_agent();
+    let direct_agent = build_direct_http_agent();
     let manifest = load_manifest_from_dir_or_embedded(models_dir);
     let targets: Vec<_> = manifest
         .models
@@ -363,12 +379,32 @@ fn run_download_loop(
             },
         );
 
-        let candidates = build_candidate_urls(&entry.url);
+        const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+        let candidates: Vec<(&ureq::Agent, String)> =
+            if let Some(rest) = entry.url.strip_prefix("https://huggingface.co/") {
+                vec![
+                    (&direct_agent, format!("https://hf-mirror.com/{rest}")),
+                    (&agent, entry.url.clone()),
+                    (&agent, format!("https://hf-mirror.com/{rest}")),
+                ]
+            } else if entry.url.starts_with("https://raw.githubusercontent.com/") {
+                vec![
+                    (&agent, entry.url.clone()),
+                    (&direct_agent, format!("https://ghfast.top/{}", entry.url)),
+                ]
+            } else {
+                build_candidate_urls(&entry.url)
+                    .into_iter()
+                    .map(|u| (&agent, u))
+                    .collect()
+            };
+
         let tmp_path = target_dir.join(format!("{}.tmp", entry.filename));
         let mut mirror_errors: Vec<String> = Vec::new();
         let mut downloaded_ok = false;
 
-        for (idx, url) in candidates.iter().enumerate() {
+        for (idx, (candidate_agent, url)) in candidates.iter().enumerate() {
             eprintln!(
                 "[models] 尝试下载 {} (镜像 {}/{}): {}",
                 entry.filename,
@@ -377,11 +413,23 @@ fn run_download_loop(
                 url
             );
 
-            let resp = match agent
+            let mut call_result = candidate_agent
                 .get(url)
-                .header("User-Agent", "VoiceClean-Desktop")
-                .call()
-            {
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .call();
+            if let Err(ureq::Error::StatusCode(429)) = &call_result {
+                eprintln!(
+                    "[models] 镜像 {} 返回 HTTP 429 ({})，等待 2 秒后重试一次...",
+                    url, entry.filename
+                );
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                call_result = candidate_agent
+                    .get(url)
+                    .header("User-Agent", BROWSER_USER_AGENT)
+                    .call();
+            }
+
+            let resp = match call_result {
                 Ok(r) => {
                     eprintln!(
                         "[models] 镜像 {} 响应状态码 {} ({})",
