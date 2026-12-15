@@ -132,16 +132,142 @@ impl ModelDownloader {
     }
 }
 
+pub fn detect_system_proxy() -> Option<ureq::Proxy> {
+    if let Some(proxy) = ureq::Proxy::try_from_env() {
+        return Some(proxy);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(proxy_uri) = read_windows_registry_proxy() {
+            if let Ok(proxy) = ureq::Proxy::new(&proxy_uri) {
+                return Some(proxy);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_registry_proxy() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+    let enable_out = std::process::Command::new("reg")
+        .args(["query", REG_KEY, "/v", "ProxyEnable"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !enable_out.status.success() {
+        return None;
+    }
+    let enable_text = String::from_utf8_lossy(&enable_out.stdout);
+    let enabled = enable_text.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("proxyenable") && (lower.ends_with("0x1") || lower.ends_with(" 1"))
+    });
+    if !enabled {
+        return None;
+    }
+
+    let server_out = std::process::Command::new("reg")
+        .args(["query", REG_KEY, "/v", "ProxyServer"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !server_out.status.success() {
+        return None;
+    }
+    let server_text = String::from_utf8_lossy(&server_out.stdout);
+    let raw_server = server_text.lines().find_map(|line| {
+        if let Some(pos) = line.find("REG_SZ") {
+            let val = line[pos + "REG_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+        None
+    })?;
+
+    let selected = if raw_server.contains('=') {
+        let mut https_val = None;
+        let mut http_val = None;
+        let mut first_val = None;
+        for part in raw_server.split(';') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = part.split_once('=') {
+                let k = k.trim().to_ascii_lowercase();
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                if first_val.is_none() {
+                    first_val = Some(v.to_string());
+                }
+                if k == "https" {
+                    https_val = Some(v.to_string());
+                } else if k == "http" {
+                    http_val = Some(v.to_string());
+                }
+            }
+        }
+        https_val.or(http_val).or(first_val)?
+    } else {
+        raw_server
+    };
+
+    if selected.is_empty() {
+        return None;
+    }
+    if selected.contains("://") {
+        Some(selected)
+    } else {
+        Some(format!("http://{selected}"))
+    }
+}
+
 pub fn build_http_agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    let config = ureq::Agent::config_builder()
+    let mut builder = ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
-        .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
-        .build();
-    config.into()
+        .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(600)));
+    if let Some(proxy) = detect_system_proxy() {
+        builder = builder.proxy(Some(proxy));
+    }
+    builder.build().into()
+}
+
+pub fn build_candidate_urls(primary_url: &str) -> Vec<String> {
+    let mut urls = vec![primary_url.to_string()];
+    if let Some(rest) = primary_url.strip_prefix("https://huggingface.co/") {
+        urls.push(format!("https://hf-mirror.com/{rest}"));
+    } else if primary_url.starts_with("https://raw.githubusercontent.com/") {
+        urls.push(format!("https://ghfast.top/{primary_url}"));
+    }
+    urls
+}
+
+pub fn format_ureq_error(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::StatusCode(code) => format!("HTTP 状态码 {code}"),
+        ureq::Error::Timeout(kind) => format!("请求超时 ({kind:?})"),
+        ureq::Error::HostNotFound => "DNS 解析失败 (HostNotFound)".to_string(),
+        ureq::Error::ConnectionFailed => "TCP 连接失败 (ConnectionFailed)".to_string(),
+        ureq::Error::NativeTls(e) => format!("NativeTls 错误: {e}"),
+        ureq::Error::Tls(msg) => format!("TLS 错误: {msg}"),
+        ureq::Error::Io(e) => format!("I/O 错误: {e}"),
+        other => format!("{other}"),
+    }
 }
 
 fn run_download_loop(
@@ -237,90 +363,166 @@ fn run_download_loop(
             },
         );
 
-        let resp = agent
-            .get(&entry.url)
-            .header("User-Agent", "VoiceClean-Desktop")
-            .call()
-            .map_err(|e| format!("下载 {} 失败（网络错误）: {e}", entry.filename))?;
-
+        let candidates = build_candidate_urls(&entry.url);
         let tmp_path = target_dir.join(format!("{}.tmp", entry.filename));
-        let mut out_file = File::create(&tmp_path)
-            .map_err(|e| format!("无法创建临时文件 {}: {e}", tmp_path.display()))?;
+        let mut mirror_errors: Vec<String> = Vec::new();
+        let mut downloaded_ok = false;
 
-        let mut reader = resp.into_body().into_reader();
-        let mut buf = [0u8; 64 * 1024];
-        let mut file_downloaded = 0u64;
-        let mut last_emit_bytes = 0u64;
+        for (idx, url) in candidates.iter().enumerate() {
+            eprintln!(
+                "[models] 尝试下载 {} (镜像 {}/{}): {}",
+                entry.filename,
+                idx + 1,
+                candidates.len(),
+                url
+            );
 
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("读取 {} 数据流中断: {e}", entry.filename))?;
-            if n == 0 {
-                break;
+            let resp = match agent
+                .get(url)
+                .header("User-Agent", "VoiceClean-Desktop")
+                .call()
+            {
+                Ok(r) => {
+                    eprintln!(
+                        "[models] 镜像 {} 响应状态码 {} ({})",
+                        url,
+                        r.status(),
+                        entry.filename
+                    );
+                    r
+                }
+                Err(e) => {
+                    let detail = format_ureq_error(&e);
+                    eprintln!(
+                        "[models] 镜像 {} 请求失败 ({}): {}",
+                        url, entry.filename, detail
+                    );
+                    mirror_errors.push(format!("{url} -> {detail}"));
+                    let _ = std::fs::remove_file(&tmp_path);
+                    continue;
+                }
+            };
+
+            let mut out_file = File::create(&tmp_path)
+                .map_err(|e| format!("无法创建临时文件 {}: {e}", tmp_path.display()))?;
+
+            let mut reader = resp.into_body().into_reader();
+            let mut buf = [0u8; 64 * 1024];
+            let mut file_downloaded = 0u64;
+            let mut last_emit_bytes = 0u64;
+            let mut stream_err: Option<String> = None;
+
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Err(e) = out_file.write_all(&buf[..n]) {
+                            stream_err = Some(format!("写入 {} 失败: {e}", tmp_path.display()));
+                            break;
+                        }
+                        file_downloaded += n as u64;
+
+                        if file_downloaded - last_emit_bytes >= 512 * 1024 {
+                            last_emit_bytes = file_downloaded;
+                            let agg = base_downloaded + file_downloaded;
+                            let pct = (agg as f32 / total_bytes.max(1) as f32 * 100.0).min(99.0);
+                            let _ = app.emit(
+                                "model-download-progress",
+                                ModelDownloadProgress {
+                                    group: group.to_string(),
+                                    phase: "downloading".into(),
+                                    current_model: entry.name.clone(),
+                                    completed_files,
+                                    total_files,
+                                    downloaded_bytes: agg,
+                                    total_bytes,
+                                    percent: pct,
+                                    message: format!(
+                                        "正在下载 {} ({:.1}/{:.1} MB)",
+                                        entry.name,
+                                        agg as f64 / (1024.0 * 1024.0),
+                                        total_bytes as f64 / (1024.0 * 1024.0)
+                                    ),
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        stream_err = Some(format!("读取 {} 数据流中断: {e}", entry.filename));
+                        break;
+                    }
+                }
             }
-            out_file
-                .write_all(&buf[..n])
-                .map_err(|e| format!("写入 {} 失败: {e}", tmp_path.display()))?;
-            file_downloaded += n as u64;
 
-            if file_downloaded - last_emit_bytes >= 512 * 1024 {
-                last_emit_bytes = file_downloaded;
-                let agg = base_downloaded + file_downloaded;
-                let pct = (agg as f32 / total_bytes.max(1) as f32 * 100.0).min(99.0);
-                let _ = app.emit(
-                    "model-download-progress",
-                    ModelDownloadProgress {
-                        group: group.to_string(),
-                        phase: "downloading".into(),
-                        current_model: entry.name.clone(),
-                        completed_files,
-                        total_files,
-                        downloaded_bytes: agg,
-                        total_bytes,
-                        percent: pct,
-                        message: format!(
-                            "正在下载 {} ({:.1}/{:.1} MB)",
-                            entry.name,
-                            agg as f64 / (1024.0 * 1024.0),
-                            total_bytes as f64 / (1024.0 * 1024.0)
-                        ),
-                    },
+            if let Some(detail) = stream_err {
+                drop(out_file);
+                let _ = std::fs::remove_file(&tmp_path);
+                eprintln!(
+                    "[models] 镜像 {} 下载流中断 ({}): {}",
+                    url, entry.filename, detail
                 );
+                mirror_errors.push(format!("{url} -> {detail}"));
+                continue;
             }
+
+            if let Err(e) = out_file.flush() {
+                drop(out_file);
+                let _ = std::fs::remove_file(&tmp_path);
+                let detail = format!("刷新 {} 缓存失败: {e}", tmp_path.display());
+                eprintln!(
+                    "[models] 镜像 {} 写入刷新失败 ({}): {}",
+                    url, entry.filename, detail
+                );
+                mirror_errors.push(format!("{url} -> {detail}"));
+                continue;
+            }
+            drop(out_file);
+
+            let _ = app.emit(
+                "model-download-progress",
+                ModelDownloadProgress {
+                    group: group.to_string(),
+                    phase: "verifying".into(),
+                    current_model: entry.name.clone(),
+                    completed_files,
+                    total_files,
+                    downloaded_bytes: base_downloaded + file_downloaded,
+                    total_bytes,
+                    percent: ((base_downloaded + file_downloaded) as f32
+                        / total_bytes.max(1) as f32
+                        * 100.0)
+                        .min(99.0),
+                    message: format!("正在校验 {} SHA256...", entry.name),
+                },
+            );
+
+            if let Err(err) = verify_file_sha256(&tmp_path, &entry.sha256) {
+                let _ = std::fs::remove_file(&tmp_path);
+                eprintln!(
+                    "[models] 镜像 {} SHA256 校验失败 ({}): {}",
+                    url, entry.filename, err
+                );
+                mirror_errors.push(format!("{url} -> SHA256 校验失败: {err}"));
+                continue;
+            }
+
+            std::fs::rename(&tmp_path, &target_path)
+                .map_err(|e| format!("保存模型 {} 失败: {e}", target_path.display()))?;
+
+            if entry.role == "vc_voice" {
+                ensure_voice_sidecar(&target_path, &entry.name);
+            }
+
+            downloaded_ok = true;
+            break;
         }
-        out_file
-            .flush()
-            .map_err(|e| format!("刷新 {} 缓存失败: {e}", tmp_path.display()))?;
-        drop(out_file);
 
-        let _ = app.emit(
-            "model-download-progress",
-            ModelDownloadProgress {
-                group: group.to_string(),
-                phase: "verifying".into(),
-                current_model: entry.name.clone(),
-                completed_files,
-                total_files,
-                downloaded_bytes: base_downloaded + file_downloaded,
-                total_bytes,
-                percent: ((base_downloaded + file_downloaded) as f32 / total_bytes.max(1) as f32
-                    * 100.0)
-                    .min(99.0),
-                message: format!("正在校验 {} SHA256...", entry.name),
-            },
-        );
-
-        if let Err(err) = verify_file_sha256(&tmp_path, &entry.sha256) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        std::fs::rename(&tmp_path, &target_path)
-            .map_err(|e| format!("保存模型 {} 失败: {e}", target_path.display()))?;
-
-        if entry.role == "vc_voice" {
-            ensure_voice_sidecar(&target_path, &entry.name);
+        if !downloaded_ok {
+            return Err(format!(
+                "下载 {} 失败，所有镜像均不可用:\n{}",
+                entry.filename,
+                mirror_errors.join("\n")
+            ));
         }
 
         base_downloaded += entry.bytes;
