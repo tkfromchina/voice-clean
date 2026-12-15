@@ -27,7 +27,7 @@ function formatDb(db: number): string {
  * never re-renders at 30fps, guards against overlapping IPC calls, and pauses automatically
  * when the window is hidden/minimized to the system tray.
  */
-export const HeaderStatusBar: React.FC<HeaderStatusBarProps> = ({
+export const HeaderStatusBar: React.FC<HeaderStatusBarProps> = React.memo(({
   appVersion,
   engine,
   onToggleMute,
@@ -87,6 +87,12 @@ export const HeaderStatusBar: React.FC<HeaderStatusBarProps> = ({
     };
   }, []);
 
+  const statusText = engine?.muted
+    ? "已静音"
+    : engine?.enabled
+      ? engine.statusMessage
+      : "处理已旁路（原声直通）";
+
   return (
     <header className="vc-header">
       <div className="vc-header-top">
@@ -122,16 +128,10 @@ export const HeaderStatusBar: React.FC<HeaderStatusBarProps> = ({
       </div>
 
       <div className="vc-meta-row">
-        <span>
-          {engine?.muted
-            ? "已静音"
-            : engine?.enabled
-              ? engine.statusMessage
-              : "处理已旁路（原声直通）"}
-        </span>
+        <span className="vc-meta-status" title={statusText}>{statusText}</span>
         <div className="vc-badges">
-          <span className="vc-badge">{telemetry.latencyMs.toFixed(1)} ms</span>
-          <span className="vc-badge">CPU {telemetry.cpuPercent.toFixed(1)}%</span>
+          <span className="vc-badge vc-badge--latency">{telemetry.latencyMs.toFixed(1)} ms</span>
+          <span className="vc-badge vc-badge--cpu">CPU {telemetry.cpuPercent.toFixed(1)}%</span>
         </div>
       </div>
 
@@ -162,4 +162,6 @@ export const HeaderStatusBar: React.FC<HeaderStatusBarProps> = ({
       </div>
     </header>
   );
-};
+});
+
+HeaderStatusBar.displayName = "HeaderStatusBar";
